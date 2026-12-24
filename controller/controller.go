@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -23,6 +24,7 @@ type flight struct {
 	generation          uint64
 	waiters             int
 	background, refresh bool
+	unstarted           atomic.Int32 // probes that did not get a slot
 	result              Selection
 	err                 error
 }
@@ -137,6 +139,11 @@ func (c *Controller) Select(ctx context.Context, t Target, o SelectOptions) (Sel
 	f.waiters--
 	if f.waiters == 0 && !f.background {
 		f.cancel()
+		// Nobody may join it from here on: the joiner would get this
+		// discovery's cancellation although its own context is live.
+		if c.flights[t] == f {
+			delete(c.flights, t)
+		}
 	}
 	c.mu.Unlock()
 	if ctx.Err() != nil {

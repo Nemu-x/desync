@@ -89,6 +89,7 @@ func (c *Controller) discover(t Target, f *flight) {
 			next++
 			active++
 			attempts++
+			f.unstarted.Add(1)
 			c.wg.Add(1)
 			go c.probe(t, f, id, results)
 			c.mu.Unlock()
@@ -131,7 +132,9 @@ func (c *Controller) discover(t Target, f *flight) {
 		f.entry.selected = chosen
 		f.entry.negativeUntil = time.Time{}
 		f.entry.negativeReason = ""
-	} else if (errors.Is(finalErr, ErrNoStrategy) || errors.Is(finalErr, context.DeadlineExceeded)) && f.entry.generation == f.generation {
+	} else if (errors.Is(finalErr, ErrNoStrategy) || errors.Is(finalErr, context.DeadlineExceeded) && f.unstarted.Load() == 0) && f.entry.generation == f.generation {
+		// A discovery that ran out of time with a probe still in the queue did
+		// not test the target, so it is not cached as a failure.
 		// A failed refresh must not erase a still-valid last-known-good result.
 		f.entry.negativeUntil = now.Add(c.cfg.NegativeTTL)
 		f.entry.negativeReason = "no_verified_strategy"
@@ -154,28 +157,29 @@ func (c *Controller) discover(t Target, f *flight) {
 
 func (c *Controller) probe(t Target, f *flight, id string, out chan<- probeResult) {
 	defer c.wg.Done()
-	ctx, cancel := context.WithTimeout(f.ctx, c.cfg.ProbeTimeout)
-	defer cancel()
 	r := probeResult{id: id}
 	start := time.Now()
 	select {
 	case c.sem <- struct{}{}:
 		r.queue = time.Since(start)
 		// Slot spans the actual callback lifetime, even if it ignores context.
-		if ctx.Err() == nil {
+		if r.err = f.ctx.Err(); r.err == nil {
+			f.unstarted.Add(-1)
+			// ProbeTimeout measures the strategy, so it starts with the probe:
+			// time in the queue says nothing about the strategy.
+			ctx, cancel := context.WithTimeout(f.ctx, c.cfg.ProbeTimeout)
 			probeStart := time.Now()
 			r.proof, r.err = c.prober.Probe(ctx, t, id)
 			r.duration = time.Since(probeStart)
-		} else {
-			r.err = ctx.Err()
+			if ctx.Err() != nil {
+				r.err = ctx.Err()
+			}
+			cancel()
 		}
 		<-c.sem
-	case <-ctx.Done():
+	case <-f.ctx.Done():
 		r.queue = time.Since(start)
-		r.err = ctx.Err()
-	}
-	if ctx.Err() != nil {
-		r.err = ctx.Err()
+		r.err = f.ctx.Err()
 	}
 	if r.err == nil && (r.proof.Level < t.Required || r.proof.Level > Application) {
 		r.err = errInsufficientProof
