@@ -167,7 +167,10 @@ func (p *firstPiece) write(c *Conn, piece []byte) (int, int, error) {
 	buf := make([]byte, len(piece)+1)
 	copy(buf, piece)
 	buf[len(piece)] = c.opts.OOB.urgentByte()
-	n, err := sendOOBFunc(p.raw, buf)
+	n, err := sendOOBFunc(p.raw, buf, func() error {
+		_, _, err := c.writeState()
+		return err
+	})
 	if err == nil && n != len(buf) {
 		err = io.ErrShortWrite
 	}
