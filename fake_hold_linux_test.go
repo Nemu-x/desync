@@ -163,6 +163,7 @@ func waitTunQueued(tun *os.File) {
 func testLinuxFakeEgressQueue(t *testing.T) {
 	const lowTTL = 3
 	hello := captureHello(t, "example.test")
+	hello[len(hello)-1] = 0 // random otherwise; it leaves alone, and 'X' marks the fake
 	garbage := bytes.Repeat([]byte{'X'}, len(hello))
 	for _, tc := range []struct {
 		name        string

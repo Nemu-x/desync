@@ -225,10 +225,11 @@ func (c *Conn) sendFakePiece(real, payload []byte, queued bool, rest func() erro
 		}
 	}
 	path, pathOK := fakePathOf(c.Conn)
+	sent := time.Now() // a lower bound
 	watch, harmless, err := c.transmitFake(raw, obs, path, real, payload, ttl)
 	if err != nil {
 		if errors.Is(err, ErrFakeReachedServer) && pathOK {
-			fakePaths.record(path, ttl, fakeReached, time.Now())
+			fakePaths.record(path, ttl, fakeReached, sent, time.Now())
 		}
 		return err
 	}
@@ -239,7 +240,7 @@ func (c *Conn) sendFakePiece(real, payload []byte, queued bool, rest func() erro
 	}
 	verdict := c.awaitVerdict(watch)
 	if pathOK {
-		fakePaths.record(path, ttl, verdict, time.Now())
+		fakePaths.record(path, ttl, verdict, sent, time.Now())
 	}
 	if verdict == fakeReached && !harmless {
 		return ErrFakeReachedServer

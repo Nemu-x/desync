@@ -157,7 +157,7 @@ func (w *fakeWatch) judge(p tcpProgress) fakeVerdict {
 const (
 	fakePathTTL    = 10 * time.Minute
 	fakePathsMax   = 1024
-	fakePathMisses = 2
+	fakePathMisses = 3
 	// fakeVerdictWait is added to the round trips that a verdict takes.
 	fakeVerdictWait    = 50 * time.Millisecond
 	fakeVerdictWaitMax = time.Second
@@ -195,11 +195,14 @@ func fakePathOf(c net.Conn) (fakePathKey, bool) {
 
 // fakePath holds the lowest hop limit that reached the server. It is
 // forgotten fakePathTTL after it was last seen, or after fakePathMisses
-// losses in a row: one may be ordinary packet loss.
+// losses in a row: fewer may be ordinary packet loss. Segments that were
+// already on their way when a loss was noticed do not count as another one,
+// as a burst of loss hits parallel connections together.
 type fakePath struct {
-	ttl    int
-	seen   time.Time
-	misses int
+	ttl      int
+	seen     time.Time
+	misses   int
+	missedAt time.Time
 }
 
 type fakePathCache struct {
@@ -218,8 +221,8 @@ func (f *fakePathCache) reaches(key fakePathKey, ttl int, now time.Time) bool {
 	return ok && ttl >= p.ttl && now.Sub(p.seen) < fakePathTTL
 }
 
-// record updates the path with the verdict on a segment sent with ttl.
-func (f *fakePathCache) record(key fakePathKey, ttl int, v fakeVerdict, now time.Time) {
+// record updates the path with the verdict on a segment sent with ttl at sent.
+func (f *fakePathCache) record(key fakePathKey, ttl int, v fakeVerdict, sent, now time.Time) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	p, known := f.paths[key]
@@ -230,9 +233,10 @@ func (f *fakePathCache) record(key fakePathKey, ttl int, v fakeVerdict, now time
 		}
 		p.seen, p.misses = now, 0
 	case fakeExpired:
-		if !known || ttl < p.ttl {
+		if !known || ttl < p.ttl || !sent.After(p.missedAt) {
 			return
 		}
+		p.missedAt = now
 		if p.misses++; p.misses >= fakePathMisses {
 			delete(f.paths, key)
 			return
@@ -278,7 +282,8 @@ func (c *Conn) awaitVerdict(w *fakeWatch) fakeVerdict {
 		if v == fakeUnknown && !p.closed {
 			v, p = w.verdict()
 		}
-		return v != fakeUnknown || p.closed, nil
+		// Once the piece is acknowledged there is nothing more to learn.
+		return v != fakeUnknown || p.closed || p.acked > w.start, nil
 	})
 	return v
 }

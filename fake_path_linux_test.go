@@ -171,6 +171,49 @@ func TestLinuxFakeVerdictWaitBounded(t *testing.T) {
 	}
 }
 
+// Behind a lost first piece an expired fake gives no verdict: the wait must end
+// when the server acknowledged everything, not at its limit, because the
+// caller's next flight waits for this Write.
+func TestLinuxLowHopVerdictWaitEndsWithAck(t *testing.T) {
+	forgetFakePaths(t)
+	opts := Options{Split: []Pos{{Offset: 1, FromSNI: true}}, Disorder: true, Fake: &FakeOptions{TTL: 3, Payload: bytes.Repeat([]byte{'X'}, 600), Hold: time.Millisecond}}
+	quick := 0
+	for i := 0; i < 10; i++ {
+		client, server := loopbackPair(t, "tcp4")
+		dropLowHop(t, server, false)
+		go func() { _, _ = io.Copy(io.Discard, server) }()
+		obs := must(newAckObserver(must(client.SyscallConn()))).(*linuxAck)
+		w := WrapConn(client, opts)
+		var acked time.Time
+		stop := make(chan struct{})
+		go func() {
+			defer close(stop)
+			hello, _, _ := obs.streamEnd()
+			for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(200 * time.Microsecond) {
+				if p, ok := obs.progress(); ok && p.acked > hello+100 && p.unacked == 0 {
+					acked = time.Now()
+					return
+				}
+			}
+		}()
+		time.Sleep(time.Millisecond)
+		if _, err := w.Write(captureHello(t, "example.test")); err != nil {
+			t.Fatal(err)
+		}
+		returned := time.Now()
+		<-stop
+		if acked.IsZero() {
+			t.Fatal("the hello was never acknowledged")
+		}
+		if returned.Sub(acked) < fakeVerdictWait/2 {
+			quick++
+		}
+	}
+	if quick < 8 {
+		t.Fatalf("Write returned with the acknowledgement on %d of 10 connections", quick)
+	}
+}
+
 func must[T any](v T, err error) T {
 	if err != nil {
 		panic(err)
@@ -213,38 +256,48 @@ func TestFakePathCache(t *testing.T) {
 		return fakePathKey{remote: netip.PrefixFrom(netip.AddrFrom4([4]byte{10, byte(i >> 8), byte(i), 0}), 24)}
 	}
 	var f fakePathCache
+	record := func(k fakePathKey, ttl int, v fakeVerdict) {
+		now = now.Add(time.Millisecond)
+		f.record(k, ttl, v, now, now)
+	}
 	want := func(k fakePathKey, ttl int, at time.Time, reaches bool) {
 		t.Helper()
 		if got := f.reaches(k, ttl, at); got != reaches {
 			t.Fatalf("ttl %d: %v, want %v", ttl, got, reaches)
 		}
 	}
-	f.record(key(0), 5, fakeExpired, now)
-	f.record(key(0), 5, fakeUnknown, now)
+	record(key(0), 5, fakeExpired)
+	record(key(0), 5, fakeUnknown)
 	want(key(0), 5, now, false)
-	f.record(key(0), 5, fakeReached, now)
+	record(key(0), 5, fakeReached)
 	want(key(0), 4, now, false)
 	want(key(0), 5, now, true)
 	want(key(0), 8, now, true)
 	want(key(1), 8, now, false)
 	want(key(0), 5, now.Add(fakePathTTL), false)
-	f.record(key(0), 8, fakeReached, now)
+	record(key(0), 8, fakeReached)
 	want(key(0), 5, now, true)
 	for i := 0; i < 5; i++ { // a lower hop limit says nothing about this one
-		f.record(key(0), 4, fakeExpired, now)
+		record(key(0), 4, fakeExpired)
 	}
 	want(key(0), 5, now, true)
 	for i := 0; i < 5; i++ { // single losses
-		f.record(key(0), 5, fakeExpired, now)
-		f.record(key(0), 5, fakeReached, now)
+		record(key(0), 5, fakeExpired)
+		record(key(0), 5, fakeReached)
 	}
 	want(key(0), 5, now, true)
-	for i := 0; i < fakePathMisses; i++ {
-		f.record(key(0), 5, fakeExpired, now)
+	sent := now
+	for i := 0; i < 10; i++ { // one burst of loss on parallel connections
+		now = now.Add(time.Millisecond)
+		f.record(key(0), 5, fakeExpired, sent, now)
+	}
+	want(key(0), 5, now, true)
+	for i := 1; i < fakePathMisses; i++ {
+		record(key(0), 5, fakeExpired)
 	}
 	want(key(0), 5, now, false)
 	for i := 0; i < 3*fakePathsMax; i++ {
-		f.record(key(i), 5, fakeReached, now.Add(time.Duration(i)))
+		record(key(i), 5, fakeReached)
 	}
 	if n := len(f.paths); n != fakePathsMax {
 		t.Fatalf("%d paths, want %d", n, fakePathsMax)

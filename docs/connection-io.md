@@ -102,7 +102,7 @@ A hop limit that is not below the length of the path delivers the fake bytes to 
 
 - The connection that delivered a fake fails with `ErrFakeReachedServer` and is closed.
 - The process remembers the lowest hop limit that arrived, per local address and server network (/24 or /48), for 10 minutes after it was last seen and for at most 1024 networks. Later fakes with that hop limit or a higher one carry the original bytes, still at the low hop limit, and skip the hold. The hello reaches the server without a decoy: with this TTL the choice is between that and no connection.
-- These connections are checked too. Two in a row that needed a retransmission mean that the path became longer, and the decoy is back.
+- These connections are checked too. Three in a row that needed a retransmission mean that the path became longer, and the decoy is back; fewer can be ordinary packet loss, and a burst of loss that hits parallel connections counts once.
 
 Connections opened at the same time to an unknown close server can all fail once. A kernel whose `TCP_INFO` ends before `tcpi_bytes_acked` (Linux before 4.1) gets no check. A transparent TCP proxy within the hop limit acknowledges the fake like a server and is treated the same way.
 
