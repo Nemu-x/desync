@@ -31,7 +31,7 @@ const (
 	classRefused     = "refused"
 	classUnreachable = "unreachable"
 	classTLSAlert    = "tls-alert"
-	classLocal       = "local" // the library rejected or could not apply the strategy
+	classLocal       = "local"        // the library rejected or could not apply the strategy
 	classFakeReached = "fake-reached" // the fake TTL reaches the server; the next fakes on the path adapt
 	classCanceled    = "canceled"
 	classOther       = "other"
