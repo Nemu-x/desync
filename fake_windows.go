@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -26,10 +27,55 @@ const wsaIOIncomplete = syscall.Errno(996)
 
 var fakeSlots = make(chan struct{}, 64)
 
-// Windows client editions process at most two TransmitFile requests at once.
-// Avoid restoring TTL while an initial transmission is still queued behind
-// another request. Acquisition observes the wrapper's deadline and Close.
+// Windows client editions process at most two TransmitFile requests at once;
+// a third one is not started until one of them completes. Avoid restoring TTL while an initial transmission is
+// still queued behind another request. A slot is therefore held until the
+// kernel completed the request, and a request that does not complete within
+// Fake.Timeout is cancelled by closing its connection: nothing else frees the
+// kernel's place for the next one.
 var fakeTransmitSlots = make(chan struct{}, 2)
+
+// acquireTransmitSlot waits for one of fakeTransmitSlots. Channel senders are
+// served in order, so later connections cannot overtake a waiting one.
+// Fake.Timeout, the write deadline and Close bound the wait.
+func (c *Conn) acquireTransmitSlot() error {
+	limit := c.fakeTimeout()
+	timeout := time.NewTimer(limit)
+	defer timeout.Stop()
+	for {
+		deadline, changed, err := c.writeState()
+		if err != nil {
+			return err
+		}
+		var expired <-chan time.Time
+		var timer *time.Timer
+		if !deadline.IsZero() {
+			timer = time.NewTimer(time.Until(deadline))
+			expired = timer.C
+		}
+		acquired, busy := false, false
+		select {
+		case fakeTransmitSlots <- struct{}{}:
+			acquired = true
+		case <-timeout.C:
+			busy = true
+		case <-c.closed:
+		case <-changed:
+		case <-expired:
+		}
+		if timer != nil {
+			timer.Stop()
+		}
+		if acquired {
+			return nil
+		}
+		if busy {
+			// Also a timeout, as this wait has always been reported.
+			return fmt.Errorf("%w: no TransmitFile slot within %v: %w", ErrFakeBusy, limit, os.ErrDeadlineExceeded)
+		}
+	}
+}
+
 var kernel32Fake = syscall.NewLazyDLL("kernel32.dll")
 var createEventFake = kernel32Fake.NewProc("CreateEventW")
 var overlappedResultFake = syscall.NewLazyDLL("ws2_32.dll").NewProc("WSAGetOverlappedResult")
@@ -39,7 +85,56 @@ type nativeFake struct {
 	event        syscall.Handle
 	overlap      syscall.Overlapped
 	once         sync.Once
-	transmitSlot bool
+	transmitSlot atomic.Bool // holds one of fakeTransmitSlots
+}
+
+// releaseTransmitSlot frees the slot once. The kernel must be done with the
+// request, or the request must never have been submitted.
+func (o *nativeFake) releaseTransmitSlot() {
+	if o.transmitSlot.Swap(false) {
+		<-fakeTransmitSlots
+	}
+}
+
+// completed reports whether the kernel is done with the submitted request.
+func (o *nativeFake) completed() bool {
+	state, err := syscall.WaitForSingleObject(o.event, 0)
+	return err == nil && state == syscall.WAIT_OBJECT_0
+}
+
+// watch frees the transmit slot as soon as the request completes, while the
+// pieces after the fake are still being written, and calls expire when it did
+// not complete by end. stop ends the watch and waits for it; it reports
+// whether expire was called.
+func (o *nativeFake) watch(end time.Time, expire func()) (stop func() bool) {
+	quit, done := make(chan struct{}), make(chan struct{})
+	expired := false
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(5 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-quit:
+				return
+			case now := <-ticker.C:
+				if o.completed() {
+					o.releaseTransmitSlot()
+					return
+				}
+				if !now.Before(end) {
+					expired = true
+					expire()
+					return
+				}
+			}
+		}
+	}()
+	return func() bool {
+		close(quit)
+		<-done
+		return expired
+	}
 }
 
 func (o *nativeFake) cleanup() {
@@ -51,9 +146,7 @@ func (o *nativeFake) cleanup() {
 			_ = syscall.CloseHandle(o.event)
 		}
 		<-fakeSlots
-		if o.transmitSlot {
-			<-fakeTransmitSlots
-		}
+		o.releaseTransmitSlot()
 	})
 	runtime.KeepAlive(o)
 }
@@ -213,27 +306,16 @@ func (c *Conn) sendFakePiece(real, payload []byte, queued bool, rest func() erro
 	if err != nil {
 		return err
 	}
-	ticker := time.NewTicker(5 * time.Millisecond)
-	defer ticker.Stop()
-acquire:
-	for {
-		if err := c.fakeAbort(start); err != nil {
-			return err
-		}
-		select {
-		case fakeTransmitSlots <- struct{}{}:
-			break acquire
-		case <-c.closed:
-			return net.ErrClosed
-		case <-ticker.C:
-		}
+	if err := c.acquireTransmitSlot(); err != nil {
+		return err
 	}
+	start = time.Now() // the wait for a slot is not part of the operation
 	op, err := newNativeFake(payload)
 	if err != nil {
 		<-fakeTransmitSlots
 		return err
 	}
-	op.transmitSlot = true
+	op.transmitSlot.Store(true)
 	detached := false
 	defer func() {
 		if !detached {
@@ -284,9 +366,18 @@ acquire:
 	// ByeDPI sends this normal-TTL tail immediately after restoring the file
 	// cache and TTL. Waiting for the prefix first can block until timeout:
 	// the initial low-TTL data may require TCP retransmission and tail ACKs.
+	// The slot must not be held past Fake.Timeout by a tail that cannot be
+	// written either (the peer's window is full, no write deadline is set):
+	// then the connection is closed, which cancels the request and wakes the
+	// writes in rest.
 	var restErr error
 	if nativeErr == nil {
+		stop := op.watch(start.Add(c.fakeTimeout()), func() { _ = c.Close() })
 		restErr = rest()
+		if stop() {
+			// Report the cause, not the closed connection it led to.
+			restErr, nativeErr = nil, os.ErrDeadlineExceeded
+		}
 	}
 	err = raw.Control(func(fd uintptr) {
 		socket := syscall.Handle(fd)

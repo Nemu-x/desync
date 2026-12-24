@@ -44,7 +44,11 @@ type FakeOptions struct {
 	// Payload defaults to ByeDPI v0.17.3's MIT-licensed TLS template.
 	// It is zero-padded or truncated to the fake piece's length.
 	Payload []byte
-	// Timeout defaults to 3 seconds for native queue/completion waits.
+	// Timeout defaults to 3 seconds for native queue/completion waits. On
+	// Windows it bounds the wait for one of the two process-wide transmit
+	// slots (ErrFakeBusy) and then, separately, the transmission: a piece the
+	// server has not acknowledged by then closes the connection, so that it
+	// does not keep the slot from others.
 	// Normal tail writes obey the connection's write deadline. A deadline on
 	// the wrapper can shorten native waits; Close interrupts them.
 	Timeout time.Duration
