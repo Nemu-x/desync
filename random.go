@@ -169,6 +169,16 @@ func (f helloFrame) logicalAt(wire int) int {
 	return logical
 }
 
+func clampOffset(offset, limit int) int {
+	if offset < -limit {
+		return -limit
+	}
+	if offset > limit {
+		return limit
+	}
+	return offset
+}
+
 // randomCuts appends original wire offsets for every range to cuts. The
 // caller sorts, deduplicates and filters them with the deterministic cuts.
 func (f helloFrame) randomCuts(cuts []int, ranges []RandomCut, rng *cutRand) []int {
@@ -179,7 +189,10 @@ func (f helloFrame) randomCuts(cuts []int, ranges []RandomCut, rng *cutRand) []i
 			if f.sniLogical < 0 {
 				continue
 			}
-			lo, hi = f.sniLogical+rc.From.Offset, f.sniLogical+rc.To.Offset
+			// Clamped to the hello, so a huge offset ("to the end") cannot
+			// overflow the sum.
+			lo = f.sniLogical + clampOffset(rc.From.Offset, f.size)
+			hi = f.sniLogical + clampOffset(rc.To.Offset, f.size)
 		} else {
 			lo, hi = f.logicalAt(rc.From.Offset), f.logicalAt(rc.To.Offset)
 		}
