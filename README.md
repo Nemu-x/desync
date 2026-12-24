@@ -24,6 +24,7 @@ A filter on the path and the destination server can read the same bytes differen
 | Method | What it does | Windows | Linux | Android | macOS |
 | --- | --- | :---: | :---: | :---: | :---: |
 | TLS record fragmentation (`TLSRec`) | Splits the ClientHello into several valid TLS records | ✓ | ✓ | ✓ | ✓ |
+| TLS record version (`RecordVersion`) | Changes the version in the record headers of the ClientHello, which servers ignore and some filters match | ✓ | ✓ | ✓ | ✓ |
 | TCP write splitting (`Split`, `SplitDelay`) | Sends the ClientHello in separate writes, optionally with a pause | ✓ | ✓ | ✓ | ✓ |
 | Split wait (`SplitWait`) | Before each further piece, waits until the kernel reports the previous bytes as sent or acknowledged | sent, acked¹ | sent, acked | acked, sent⁴ | acked |
 | Disorder (`Disorder`) | The first TCP piece goes out with hop limit 1 and expires; TCP retransmits it after the later pieces | ✓¹ | ✓ | ✓⁴ | ✓² |
@@ -83,6 +84,10 @@ func connect(ctx context.Context, address, serverName string) (*tls.Conn, error)
 | `Pos{Offset: -2, FromSNI: true}` | `"-2+s"` | Two bytes before the server name |
 
 SNI-relative positions skip existing record headers. Positions without an SNI, outside the ClientHello, or on an existing record boundary are ignored. `TLSRec` positions choose record boundaries; `Split` positions choose write boundaries.
+
+### Record version
+
+`RecordVersion: desync.VersionTLS13Record` (`0x0304`) replaces the version in the headers of the records that carry the ClientHello; clients normally send `0x0301`. The field is outside the handshake transcript, and TLS 1.3 servers must ignore it, so the handshake itself does not change. An old server or a middlebox may refuse an unusual value, so test it before relying on it. It combines with every other method; a `Fake` decoy keeps its own version.
 
 ### Random cuts
 
@@ -333,6 +338,7 @@ A minimal SOCKS5 CONNECT proxy for trying methods on a real network:
 
 ```sh
 go run ./cmd/desync-socks -listen 127.0.0.1:10802 -tlsrec 3+s
+go run ./cmd/desync-socks -listen 127.0.0.1:10802 -record-version 0x0304
 go run ./cmd/desync-socks -listen 127.0.0.1:10802 -split 1+s -split-wait acked
 go run ./cmd/desync-socks -listen 127.0.0.1:10802 -split 1+s -disorder
 go run ./cmd/desync-socks -listen 127.0.0.1:10802 -split 3+s -oob -oob-byte a
