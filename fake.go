@@ -48,6 +48,19 @@ type FakeOptions struct {
 	// Normal tail writes obey the connection's write deadline. A deadline on
 	// the wrapper can shorten native waits; Close interrupts them.
 	Timeout time.Duration
+	// Hold (Linux and Android; ignored elsewhere) is how long the fake bytes
+	// and the low hop limit stay in place after the kernel reports the piece
+	// as sent. That report only means the segment left TCP: it can still wait
+	// in a local egress queue, and a segment whose page is rewritten there
+	// goes out with the original bytes. Hold is a minimum residence time, not
+	// proof of transmission: a queue that holds the segment longer still
+	// sends the original bytes at the low hop limit. The pieces after the
+	// fake wait for it, so it adds that much latency to the handshake.
+	// 0 selects 20 ms. A set Hold must be below Timeout; keep it below the
+	// minimum retransmission timeout too (200 ms on Linux), because a
+	// retransmission during the hold repeats the low-hop fake. The write
+	// deadline and Close interrupt it.
+	Hold time.Duration
 
 	// Decoy ClientHello (ByeDPI --fake-sni, --fake-tls-mod, --fake-offset).
 	// With any of SNI, FromOriginal or Randomize the decoy is re-encoded per
@@ -105,6 +118,9 @@ func (o Options) Validate() error {
 	}
 	if o.Fake.Timeout < 0 {
 		return fmt.Errorf("desync: fake timeout must not be negative")
+	}
+	if err := o.Fake.validateHold(); err != nil {
+		return err
 	}
 	if err := o.Fake.validateDecoy(); err != nil {
 		return err
@@ -168,10 +184,35 @@ func (c *Conn) fakeAbort(start time.Time) error {
 	return nil
 }
 
+const (
+	defaultFakeTimeout = 3 * time.Second
+	defaultFakeHold    = 20 * time.Millisecond
+)
+
 // fakeTimeout is Fake.Timeout or its 3-second default.
-func (c *Conn) fakeTimeout() time.Duration {
-	if c.opts.Fake.Timeout == 0 {
-		return 3 * time.Second
+func (c *Conn) fakeTimeout() time.Duration { return c.opts.Fake.timeout() }
+
+func (f *FakeOptions) timeout() time.Duration {
+	if f.Timeout == 0 {
+		return defaultFakeTimeout
 	}
-	return c.opts.Fake.Timeout
+	return f.Timeout
+}
+
+// hold is Fake.Hold or its default.
+func (f *FakeOptions) hold() time.Duration {
+	if f.Hold == 0 {
+		return defaultFakeHold
+	}
+	return f.Hold
+}
+
+func (f *FakeOptions) validateHold() error {
+	if f.Hold < 0 {
+		return fmt.Errorf("desync: fake hold must not be negative")
+	}
+	if f.Hold >= f.timeout() {
+		return fmt.Errorf("desync: fake hold must be below the fake timeout (%v)", f.timeout())
+	}
+	return nil
 }

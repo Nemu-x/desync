@@ -73,6 +73,10 @@ func (o Options) Key() string {
 			b.WriteString(",offset:")
 			b.WriteString(strconv.Itoa(f.Offset))
 		}
+		if f.Hold != 0 {
+			b.WriteString(",hold:")
+			b.WriteString(strconv.FormatInt(int64(f.Hold), 10))
+		}
 	}
 	b.WriteString(";random=")
 	if r := o.Random; r == nil {

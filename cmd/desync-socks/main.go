@@ -44,6 +44,7 @@ func main() {
 	oob := flag.Bool("oob", false, "send one out-of-band byte after the first TCP piece (needs -split; with -disorder: disoob)")
 	oobByte := flag.String("oob-byte", "a", "the out-of-band byte: one character or a 0x-prefixed hex value (0x00 selects the default a)")
 	fakeTimeout := flag.Duration("fake-timeout", 3*time.Second, "maximum duration of a native fake operation")
+	fakeHold := flag.Duration("fake-hold", 0, "Linux: how long the fake bytes stay in place after the kernel took the fake piece, delaying the rest of the ClientHello (0: library default 20ms)")
 	fakeSNI := flag.String("fake-sni", "", "server names for the decoy ClientHello, comma-separated, one drawn per connection; * ? # are random alphanumeric/letter/digit")
 	fakeMod := flag.String("fake-tls-mod", "", "decoy ClientHello changes, comma-separated: rand (random, session ID, key shares), orig (build the decoy from the real ClientHello)")
 	fakeOffset := flag.Int("fake-offset", 0, "start the decoy transmission at this byte of the decoy")
@@ -59,7 +60,7 @@ func main() {
 		opts.OOB = &desync.OOBOptions{Byte: b}
 	}
 	if *fake != 0 {
-		opts.Fake = &desync.FakeOptions{TTL: *ttl, Prefix: *fake, Timeout: *fakeTimeout, Offset: *fakeOffset}
+		opts.Fake = &desync.FakeOptions{TTL: *ttl, Prefix: *fake, Timeout: *fakeTimeout, Hold: *fakeHold, Offset: *fakeOffset}
 		opts.Fake.SNI = splitList(*fakeSNI)
 		for _, m := range splitList(*fakeMod) {
 			switch m {
@@ -71,8 +72,8 @@ func main() {
 				log.Fatalf("unknown -fake-tls-mod %q: want rand or orig", m)
 			}
 		}
-	} else if *fakeSNI != "" || *fakeMod != "" || *fakeOffset != 0 {
-		log.Fatal("-fake-sni, -fake-tls-mod and -fake-offset need -fake")
+	} else if *fakeSNI != "" || *fakeMod != "" || *fakeOffset != 0 || *fakeHold != 0 {
+		log.Fatal("-fake-hold, -fake-sni, -fake-tls-mod and -fake-offset need -fake")
 	}
 	var err error
 	if *recordVersion != "" {
