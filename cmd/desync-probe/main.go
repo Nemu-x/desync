@@ -148,6 +148,9 @@ func runMain(args []string, stdout, stderr io.Writer) int {
 		if presets, err = addCustom(presets, cp); err != nil {
 			return fail("%v", err)
 		}
+		for _, pos := range cp.Options.InertPositions() {
+			fmt.Fprintf(stderr, "desync-probe: warning: position %q never cuts a ClientHello and is ignored\n", pos)
+		}
 		if *presetsFlag == "all" && !flagSet(fs, "presets") {
 			// A custom strategy alone is compared with the direct connection.
 			*presetsFlag = cp.Name

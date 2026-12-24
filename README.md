@@ -82,7 +82,7 @@ func connect(ctx context.Context, address, serverName string) (*tls.Conn, error)
 | `Pos{Offset: 1, FromSNI: true}` | `"1+s"` | One handshake byte after the start of the server name |
 | `Pos{Offset: -2, FromSNI: true}` | `"-2+s"` | Two bytes before the server name |
 
-SNI-relative positions skip existing record headers. Positions without an SNI, outside the ClientHello, or on an existing record boundary are ignored. `TLSRec` positions choose record boundaries; `Split` positions choose write boundaries.
+SNI-relative positions skip existing record headers. Positions without an SNI, outside the ClientHello, or on an existing record boundary are ignored. `TLSRec` positions choose record boundaries; `Split` positions choose write boundaries. A position that cannot cut any ClientHello, such as an absolute `-1` or a `TLSRec` position inside the first record header (`0` to `5`), passes `Validate` and does nothing. `Options.InertPositions()` lists such positions, so an application can warn about a strategy that would send the hello unchanged; `desync-socks` and `desync-probe` log them.
 
 ### Random cuts
 

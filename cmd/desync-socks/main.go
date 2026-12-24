@@ -85,6 +85,9 @@ func main() {
 	if err := opts.Validate(); err != nil {
 		log.Fatal(err)
 	}
+	for _, p := range opts.InertPositions() {
+		log.Printf("warning: position %q never cuts a ClientHello and is ignored", p)
+	}
 
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
