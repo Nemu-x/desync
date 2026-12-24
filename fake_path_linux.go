@@ -282,7 +282,8 @@ func (c *Conn) awaitVerdict(w *fakeWatch) fakeVerdict {
 		if v == fakeUnknown && !p.closed {
 			v, p = w.verdict()
 		}
-		return v != fakeUnknown || p.closed, nil
+		// Once the piece is acknowledged there is nothing more to learn.
+		return v != fakeUnknown || p.closed || p.acked > w.start, nil
 	})
 	return v
 }

@@ -171,6 +171,49 @@ func TestLinuxFakeVerdictWaitBounded(t *testing.T) {
 	}
 }
 
+// Behind a lost first piece an expired fake gives no verdict: the wait must end
+// when the server acknowledged everything, not at its limit, because the
+// caller's next flight waits for this Write.
+func TestLinuxLowHopVerdictWaitEndsWithAck(t *testing.T) {
+	forgetFakePaths(t)
+	opts := Options{Split: []Pos{{Offset: 1, FromSNI: true}}, Disorder: true, Fake: &FakeOptions{TTL: 3, Payload: bytes.Repeat([]byte{'X'}, 600), Hold: time.Millisecond}}
+	quick := 0
+	for i := 0; i < 10; i++ {
+		client, server := loopbackPair(t, "tcp4")
+		dropLowHop(t, server, false)
+		go func() { _, _ = io.Copy(io.Discard, server) }()
+		obs := must(newAckObserver(must(client.SyscallConn()))).(*linuxAck)
+		w := WrapConn(client, opts)
+		var acked time.Time
+		stop := make(chan struct{})
+		go func() {
+			defer close(stop)
+			hello, _, _ := obs.streamEnd()
+			for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(200 * time.Microsecond) {
+				if p, ok := obs.progress(); ok && p.acked > hello+100 && p.unacked == 0 {
+					acked = time.Now()
+					return
+				}
+			}
+		}()
+		time.Sleep(time.Millisecond)
+		if _, err := w.Write(captureHello(t, "example.test")); err != nil {
+			t.Fatal(err)
+		}
+		returned := time.Now()
+		<-stop
+		if acked.IsZero() {
+			t.Fatal("the hello was never acknowledged")
+		}
+		if returned.Sub(acked) < fakeVerdictWait/2 {
+			quick++
+		}
+	}
+	if quick < 8 {
+		t.Fatalf("Write returned with the acknowledgement on %d of 10 connections", quick)
+	}
+}
+
 func must[T any](v T, err error) T {
 	if err != nil {
 		panic(err)
