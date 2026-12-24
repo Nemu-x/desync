@@ -70,3 +70,39 @@ func TestControllerQueuedDiscoveryIsNotCached(t *testing.T) {
 		t.Fatalf("%+v", s)
 	}
 }
+
+// A caller never joins a discovery that its last waiter canceled. The planted
+// discovery never finishes, which holds open the window between the
+// cancellation and the end of the discovery's goroutine.
+func TestControllerDoesNotJoinCanceledDiscovery(t *testing.T) {
+	c := controller(t, config(), ProbeFunc(func(context.Context, Target, string) (Proof, error) {
+		return Proof{Level: Application}, nil
+	}))
+	key, err := normalize(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	e, err := c.entryLocked(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fctx, fcancel := context.WithCancel(context.Background())
+	planted := &flight{ctx: fctx, cancel: fcancel, done: make(chan struct{}), entry: e}
+	c.flights[key] = planted
+	c.mu.Unlock()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	out := make(chan error, 1)
+	go func() { _, err := c.Select(ctx, target, SelectOptions{}); out <- err }()
+	waitFor(t, func() bool { c.mu.Lock(); defer c.mu.Unlock(); return planted.waiters == 1 })
+	cancel()
+	if err := await(t, out); !errors.Is(err, context.Canceled) || fctx.Err() == nil {
+		t.Fatal(err, fctx.Err())
+	}
+	live, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+	if s, err := c.Select(live, target, SelectOptions{}); err != nil || s.Strategy != "a" {
+		t.Fatalf("%+v, %v", s, err)
+	}
+}
