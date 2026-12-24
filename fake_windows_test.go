@@ -346,6 +346,128 @@ func TestWindowsFakeQueuedCancellation(t *testing.T) {
 	}
 }
 
+// Two connections whose peers accept nothing occupy both transmit slots, and
+// without a write deadline their tails block as well. They must give the
+// slots up after Fake.Timeout, and fakes that waited meanwhile must work.
+func TestWindowsFakeStuckConnectionsReleaseSlots(t *testing.T) {
+	const timeout = time.Second
+	hello := captureHello(t, "example.test")
+	type result struct {
+		err  error
+		took time.Duration
+	}
+	fake := func(c net.Conn, out chan<- result) {
+		start := time.Now()
+		_, err := WrapConn(c, Options{Fake: &FakeOptions{TTL: 64, Payload: hello, Timeout: timeout}}).Write(hello)
+		out <- result{err, time.Since(start)}
+	}
+	stuck := make(chan result, 2)
+	for i := 0; i < cap(stuck); i++ {
+		client, server := loopbackPair(t, "tcp4")
+		_ = server.SetReadBuffer(4096)
+		_ = client.SetWriteDeadline(time.Now().Add(200 * time.Millisecond))
+		var err error
+		for err == nil { // Winsock accepts one oversized send whole, so repeat
+			_, err = client.Write(make([]byte, 1<<20))
+		}
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("filling the window: %v", err)
+		}
+		_ = client.SetWriteDeadline(time.Time{})
+		go fake(client, stuck)
+	}
+	time.Sleep(timeout / 2)
+	if n := len(fakeTransmitSlots); n != cap(fakeTransmitSlots) {
+		t.Fatalf("the stuck fakes hold %d slots", n)
+	}
+	healthy := make(chan result, 4)
+	streams := make([]<-chan []byte, 0, cap(healthy))
+	for i := 0; i < cap(healthy); i++ {
+		client, server := loopbackPair(t, "tcp4")
+		streams = append(streams, readUntil(server, hello))
+		go fake(client, healthy)
+	}
+	for i := 0; i < cap(healthy); i++ {
+		r := <-healthy
+		t.Logf("waiting fake: %v after %v", r.err, r.took)
+		if r.err != nil {
+			t.Errorf("a stuck connection starved another one: %v", r.err)
+		}
+	}
+	if t.Failed() {
+		return // the streams and, without the bound, the stuck writes never end
+	}
+	for _, s := range streams {
+		if got := <-s; !bytes.Equal(got, hello) {
+			t.Errorf("stream changed: %d bytes", len(got))
+		}
+	}
+	for i := 0; i < cap(stuck); i++ {
+		r := <-stuck
+		t.Logf("stuck fake: %v after %v", r.err, r.took)
+		if !errors.Is(r.err, os.ErrDeadlineExceeded) || r.took > 3*timeout {
+			t.Errorf("stuck fake: %v after %v", r.err, r.took)
+		}
+	}
+	waitFakeResources(t)
+}
+
+// waitFakeResources waits until cancelled requests returned their resources.
+func waitFakeResources(t *testing.T) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); len(fakeSlots)+len(fakeTransmitSlots) != 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("pending resources: %d, slots: %d", len(fakeSlots), len(fakeTransmitSlots))
+		}
+	}
+}
+
+// The slot belongs to the request, not to the pieces written after it.
+func TestWindowsFakeReleasesSlotBeforeLaterPieces(t *testing.T) {
+	hello := captureHello(t, "example.test")
+	client, server := loopbackPair(t, "tcp4")
+	read := readUntil(server, hello)
+	w := WrapConn(client, Options{
+		Split:      []Pos{{Offset: 80}},
+		SplitDelay: 500 * time.Millisecond,
+		Fake:       &FakeOptions{TTL: 64, Prefix: 40, Payload: hello},
+	})
+	done := make(chan error, 1)
+	go func() { _, err := w.Write(hello); done <- err }()
+	time.Sleep(300 * time.Millisecond)
+	select {
+	case err := <-done:
+		t.Fatalf("Write returned before its delays: %v", err)
+	default:
+	}
+	if n := len(fakeTransmitSlots); n != 0 {
+		t.Errorf("a completed fake holds %d slots during SplitDelay", n)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got := <-read; !bytes.Equal(got, hello) {
+		t.Fatalf("stream changed: %d bytes", len(got))
+	}
+	waitFakeResources(t)
+}
+
+func TestWindowsFakeSlotWaitIsBounded(t *testing.T) {
+	for i := 0; i < cap(fakeTransmitSlots); i++ {
+		fakeTransmitSlots <- struct{}{}
+	}
+	defer func() {
+		for i := 0; i < cap(fakeTransmitSlots); i++ {
+			<-fakeTransmitSlots
+		}
+	}()
+	client, _ := loopbackPair(t, "tcp4")
+	_, err := WrapConn(client, Options{Fake: &FakeOptions{TTL: 4, Timeout: 50 * time.Millisecond}}).Write(captureHello(t, "example.test"))
+	if !errors.Is(err, ErrFakeBusy) || !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("no free slot: %v", err)
+	}
+}
+
 // Fake combined with Split, Disorder and OOB on the native backend. On
 // loopback the low TTL does not expire, so the decoy is the original piece
 // itself (Payload is the stream, Offset aligns it with the piece).
