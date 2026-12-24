@@ -1,5 +1,6 @@
-// Command desync-socks is a minimal SOCKS5 proxy (CONNECT only, no auth) that
-// applies desync.Options to every outgoing connection. It exists to measure the
+// Command desync-socks is a small SOCKS5 and HTTP proxy, both on one port, that
+// applies desync.Options to every TLS connection made through it. SOCKS5 has
+// CONNECT only. It exists to measure the
 // library against a real network from any machine, the way ByeDPI's ciadpi is
 // used; it is not meant for daily use.
 //
@@ -12,16 +13,22 @@
 //	desync-socks -fake -1 -ttl 4 -fake-sni www.example.com,*.example.org -fake-tls-mod rand
 //	desync-socks -split 1+s -fake -1 -ttl 4            (fake piece after the split)
 //	desync-socks -split 1 -disorder -fake -1 -ttl 4    (ByeDPI -d 1 -f -1)
+//
+// It listens on this machine only. To listen elsewhere it needs a password:
+//
+//	DESYNC_PROXY_AUTH=user:password desync-socks -listen 192.168.1.2:10802 -tlsrec 1+s
+//
+// With -doh names are looked up over HTTPS, where the network forges DNS:
+//
+//	desync-socks -tlsrec 1+s -doh https://1.1.1.1/dns-query
 package main
 
 import (
-	"encoding/binary"
-	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"log"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -30,7 +37,9 @@ import (
 )
 
 func main() {
-	listen := flag.String("listen", "127.0.0.1:10802", "address to listen on")
+	listen := flag.String("listen", "127.0.0.1:10802", "address to listen on, for SOCKS5 and HTTP proxy clients; one that other machines can reach needs a password")
+	auth := flag.String("auth", "", "user:password that clients must give; other users of this machine can see it here, the environment variable DESYNC_PROXY_AUTH hides it")
+	doh := flag.String("doh", "", "look names up at this DNS-over-HTTPS server, e.g. https://1.1.1.1/dns-query (default: the system resolver)")
 	tlsrec := flag.String("tlsrec", "", "split the ClientHello into TLS records at these positions, e.g. 1+s,3+s")
 	split := flag.String("split", "", "send the ClientHello in separate TCP writes at these positions")
 	delay := flag.Duration("split-delay", 0, "pause between TCP pieces")
@@ -86,18 +95,27 @@ func main() {
 		log.Fatal(err)
 	}
 
+	p := &proxy{opts: opts, verbose: *verbose}
+	if *auth == "" {
+		*auth = os.Getenv("DESYNC_PROXY_AUTH")
+	}
+	if p.auth, err = parseCredentials(*auth); err != nil {
+		log.Fatalf("bad password setting: %v", err)
+	}
+	if *doh != "" {
+		if p.resolver, err = newDoHResolver(*doh, opts); err != nil {
+			log.Fatalf("bad -doh: %v", err)
+		}
+	}
+	if err := checkListen(*listen, p.auth); err != nil {
+		log.Fatal(err)
+	}
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
 		log.Fatal(err)
 	}
 	log.Printf("desync-socks on %s (tlsrec=%v split=%v delay=%v wait=%v disorder=%v oob=%v fake=%d ttl=%d fake-sni=%q fake-tls-mod=%q)", ln.Addr(), opts.TLSRec, opts.Split, *delay, opts.SplitWait, *disorder, *oob, *fake, *ttl, *fakeSNI, *fakeMod)
-	for {
-		c, err := ln.Accept()
-		if err != nil {
-			log.Fatal(err)
-		}
-		go handle(c, opts, *verbose)
-	}
+	log.Fatal(p.serve(ln))
 }
 
 func parseList(s string) ([]desync.Pos, error) {
@@ -139,111 +157,4 @@ func parseByte(s string) (byte, error) {
 		return 0, fmt.Errorf("bad byte %q: want one character or 0xNN", s)
 	}
 	return s[0], nil
-}
-
-func handle(c net.Conn, opts desync.Options, verbose bool) {
-	defer c.Close()
-	_ = c.SetDeadline(time.Now().Add(15 * time.Second))
-	target, err := handshake(c)
-	if err != nil {
-		if verbose {
-			log.Printf("socks: %v", err)
-		}
-		return
-	}
-	up, err := net.DialTimeout("tcp", target, 10*time.Second)
-	if err != nil {
-		_, _ = c.Write([]byte{5, 4, 0, 1, 0, 0, 0, 0, 0, 0}) // host unreachable
-		if verbose {
-			log.Printf("dial %s: %v", target, err)
-		}
-		return
-	}
-	defer up.Close()
-	if _, err := c.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0}); err != nil {
-		return
-	}
-	_ = c.SetDeadline(time.Time{})
-	if verbose {
-		log.Printf("connect %s", target)
-	}
-	w := desync.WrapConn(up, opts)
-	done := make(chan struct{}, 2)
-	copyStream := func(dst io.Writer, src io.Reader, halfClose net.Conn, direction string) {
-		started := time.Now()
-		n, err := io.Copy(dst, src)
-		if verbose && err != nil && !errors.Is(err, net.ErrClosed) {
-			log.Printf("relay %s %s: bytes=%d elapsed=%s error=%v", target, direction, n, time.Since(started).Round(time.Millisecond), err)
-		}
-		closeWrite(halfClose)
-		done <- struct{}{}
-	}
-	go copyStream(w, c, up, "client->server")
-	go copyStream(c, up, c, "server->client")
-	<-done
-	<-done
-}
-
-func closeWrite(c net.Conn) {
-	if tc, ok := c.(*net.TCPConn); ok {
-		_ = tc.CloseWrite()
-	}
-}
-
-// handshake reads a SOCKS5 greeting and CONNECT request and returns host:port.
-func handshake(c net.Conn) (string, error) {
-	hdr := make([]byte, 2)
-	if _, err := io.ReadFull(c, hdr); err != nil {
-		return "", err
-	}
-	if hdr[0] != 5 {
-		return "", errors.New("not SOCKS5")
-	}
-	methods := make([]byte, hdr[1])
-	if _, err := io.ReadFull(c, methods); err != nil {
-		return "", err
-	}
-	if _, err := c.Write([]byte{5, 0}); err != nil { // no auth
-		return "", err
-	}
-	req := make([]byte, 4)
-	if _, err := io.ReadFull(c, req); err != nil {
-		return "", err
-	}
-	if req[1] != 1 { // CONNECT only
-		_, _ = c.Write([]byte{5, 7, 0, 1, 0, 0, 0, 0, 0, 0})
-		return "", fmt.Errorf("unsupported command %d", req[1])
-	}
-	var host string
-	switch req[3] {
-	case 1:
-		b := make([]byte, 4)
-		if _, err := io.ReadFull(c, b); err != nil {
-			return "", err
-		}
-		host = net.IP(b).String()
-	case 3:
-		l := make([]byte, 1)
-		if _, err := io.ReadFull(c, l); err != nil {
-			return "", err
-		}
-		b := make([]byte, l[0])
-		if _, err := io.ReadFull(c, b); err != nil {
-			return "", err
-		}
-		host = string(b)
-	case 4:
-		b := make([]byte, 16)
-		if _, err := io.ReadFull(c, b); err != nil {
-			return "", err
-		}
-		host = net.IP(b).String()
-	default:
-		return "", fmt.Errorf("unsupported address type %d", req[3])
-	}
-	p := make([]byte, 2)
-	if _, err := io.ReadFull(c, p); err != nil {
-		return "", err
-	}
-	return net.JoinHostPort(host, strconv.Itoa(int(binary.BigEndian.Uint16(p)))), nil
 }

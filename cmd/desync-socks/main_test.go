@@ -61,22 +61,7 @@ func socksTunnel(t *testing.T, opts desync.Options) {
 	_, portStr, _ := net.SplitHostPort(srv.Listener.Addr().String())
 	port, _ := strconv.Atoi(portStr)
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	go func() {
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go handle(c, opts, false)
-		}
-	}()
-
-	conn := socksDial(t, ln.Addr().String(), "localhost", port)
+	conn := socksDial(t, startProxy(t, &proxy{opts: opts}), "localhost", port)
 	tc := tls.Client(conn, &tls.Config{ServerName: "www.youtube.com", InsecureSkipVerify: true})
 	defer tc.Close()
 	if _, err := tc.Write([]byte("GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")); err != nil {
