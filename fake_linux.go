@@ -14,7 +14,7 @@ import (
 const supportsFake = true
 
 // fakeObservesSent: the fake keeps its bytes and the low hop limit until the
-// send queue reports them transmitted, so it needs the socket's unsent-byte
+// send queue reports them transmitted (and for FakeOptions.Hold after it), so it needs the socket's unsent-byte
 // count (SIOCOUTQNSD, or TCP_INFO where that is denied, as on Android).
 const fakeObservesSent = true
 
@@ -47,6 +47,45 @@ const fakeUnsupportedReason = ""
 // fakeSlots bounds the pages and pipes held by concurrent fake operations.
 var fakeSlots = make(chan struct{}, 64)
 
+// acquireFakeSlot waits for one of fakeSlots. Every operation keeps its slot
+// for at least FakeOptions.Hold, so a burst of connections queues here instead
+// of failing; Fake.Timeout, the write deadline and Close bound the wait.
+func (c *Conn) acquireFakeSlot() error {
+	timeout := time.NewTimer(c.fakeTimeout())
+	defer timeout.Stop()
+	for {
+		deadline, changed, err := c.writeState()
+		if err != nil {
+			return err
+		}
+		var expired <-chan time.Time
+		var timer *time.Timer
+		if !deadline.IsZero() {
+			timer = time.NewTimer(time.Until(deadline))
+			expired = timer.C
+		}
+		acquired, busy := false, false
+		select {
+		case fakeSlots <- struct{}{}:
+			acquired = true
+		case <-timeout.C:
+			busy = true
+		case <-c.closed:
+		case <-changed:
+		case <-expired:
+		}
+		if timer != nil {
+			timer.Stop()
+		}
+		if acquired {
+			return nil
+		}
+		if busy {
+			return ErrFakeBusy
+		}
+	}
+}
+
 const (
 	spliceFMove     = 0x1 // linux/splice.h SPLICE_F_MOVE
 	spliceFNonblock = 0x2 // SPLICE_F_NONBLOCK
@@ -63,7 +102,9 @@ const (
 // send queue without copying. The queued segment therefore reads the page
 // whenever it is transmitted. The page holds the fake bytes during the first,
 // low-hop transmission and the original bytes before the hop limit is
-// restored, so a retransmission carries the original. Unlike ByeDPI the
+// restored, so a retransmission carries the original. "Transmitted" is only
+// observable as having left TCP; a qdisc or driver queue reads the page later,
+// which is what FakeOptions.Hold allows for. Unlike ByeDPI the
 // mapping is MAP_SHARED: a fork cannot make it copy-on-write, which would
 // leave the kernel's reference on a page still holding the fake bytes.
 type spliceFake struct {
@@ -182,12 +223,11 @@ func (c *Conn) sendFakePiece(real, payload []byte, queued bool, rest func() erro
 			return err
 		}
 	}
-	select {
-	case fakeSlots <- struct{}{}:
-	default:
-		return ErrFakeBusy
+	if err := c.acquireFakeSlot(); err != nil {
+		return err
 	}
 	defer func() { <-fakeSlots }()
+	start = time.Now() // the wait for a slot is not part of the operation
 	op, err := newSpliceFake(payload)
 	if err != nil {
 		return err
@@ -244,9 +284,22 @@ func (c *Conn) spliceFake(raw syscall.RawConn, obs ackObserver, op *spliceFake, 
 	if err != nil {
 		return err
 	}
-	// Keep the fake bytes and low hop limit until the kernel transmitted the
-	// whole prefix once (SIOCOUTQNSD is zero).
-	return c.poll(remaining(), os.ErrDeadlineExceeded, "fake transmission", func() (bool, error) {
+	// Keep the fake bytes and low hop limit until the whole prefix left TCP
+	// once (SIOCOUTQNSD is zero).
+	if err := c.poll(remaining(), os.ErrDeadlineExceeded, "fake transmission", func() (bool, error) {
 		return obs.reached(SplitWaitSent, int64(len(real)))
-	})
+	}); err != nil {
+		return err
+	}
+	// The segment may still wait in a local egress queue, which reads the
+	// page when it sends it. The fake was handed over in time, so running out
+	// of Timeout only shortens the hold.
+	hold := c.opts.Fake.hold()
+	if left := remaining(); hold > left {
+		hold = left
+	}
+	if hold <= 0 {
+		return nil
+	}
+	return c.waitWriteDelay(hold)
 }

@@ -176,6 +176,8 @@ func TestLinuxLowHopDropRetransmitsOriginal(t *testing.T) {
 			})
 		}
 	}
+	// Part of this test because CI runs it as root, which a TUN device needs.
+	t.Run("egress-queue", testLinuxFakeEgressQueue)
 }
 
 // fillSendQueue writes until the peer, which does not read, has a full
@@ -263,9 +265,25 @@ func TestLinuxFakeBoundedResources(t *testing.T) {
 			<-fakeSlots
 		}
 	}()
-	w := WrapConn(client, Options{Fake: &FakeOptions{TTL: 4}}).(*Conn)
+	w := WrapConn(client, Options{Fake: &FakeOptions{TTL: 4, Timeout: 30 * time.Millisecond}}).(*Conn)
 	if err := w.sendFake([]byte("ab"), []byte("cd"), []byte("e")); !errors.Is(err, ErrFakeBusy) {
 		t.Fatalf("resource limit: %v", err)
+	}
+	// A burst waits for a slot instead of failing.
+	w = WrapConn(client, Options{Fake: &FakeOptions{TTL: 4}}).(*Conn)
+	time.AfterFunc(50*time.Millisecond, func() { <-fakeSlots })
+	if err := w.sendFake([]byte("ab"), []byte("cd"), []byte("e")); err != nil {
+		t.Fatalf("queued fake: %v", err)
+	}
+	fakeSlots <- struct{}{}
+	_ = w.SetWriteDeadline(time.Now().Add(30 * time.Millisecond))
+	if err := w.sendFake([]byte("ab"), []byte("cd"), []byte("e")); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("deadline while queued: %v", err)
+	}
+	_ = w.SetWriteDeadline(time.Time{})
+	time.AfterFunc(30*time.Millisecond, func() { w.Close() })
+	if err := w.sendFake([]byte("ab"), []byte("cd"), []byte("e")); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("Close while queued: %v", err)
 	}
 }
 
