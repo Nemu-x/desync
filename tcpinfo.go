@@ -31,3 +31,17 @@ func parseTCPInfoNotsent(b []byte, order binary.ByteOrder) (int64, bool) {
 	}
 	return int64(order.Uint32(b[tcpInfoNotsentOffset:])), true
 }
+
+// Offsets of the tcp_info fields that tell how far a segment got; they are
+// the same on every architecture.
+const (
+	tcpInfoUnackedOffset      = 24
+	tcpInfoSackedOffset       = 28
+	tcpInfoRTTOffset          = 68
+	tcpInfoRTTVarOffset       = 72
+	tcpInfoTotalRetransOffset = 100
+	tcpInfoBytesAckedOffset   = 120
+	tcpInfoBytesAckedEnd      = tcpInfoBytesAckedOffset + 8
+
+	tcpStateClose = 7
+)

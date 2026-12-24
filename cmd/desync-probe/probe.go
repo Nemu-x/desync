@@ -32,6 +32,7 @@ const (
 	classUnreachable = "unreachable"
 	classTLSAlert    = "tls-alert"
 	classLocal       = "local" // the library rejected or could not apply the strategy
+	classFakeReached = "fake-reached" // the fake TTL reaches the server; the next fakes on the path adapt
 	classCanceled    = "canceled"
 	classOther       = "other"
 )
@@ -251,6 +252,9 @@ func tlsVersionName(v uint16) string {
 func classify(err error) string {
 	if err == nil {
 		return ""
+	}
+	if errors.Is(err, desync.ErrFakeReachedServer) {
+		return classFakeReached
 	}
 	for _, local := range []error{
 		desync.ErrFakeUnsupported, desync.ErrFakeRequiresTCP, desync.ErrFakeBusy,

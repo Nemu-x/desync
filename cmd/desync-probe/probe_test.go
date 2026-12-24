@@ -32,8 +32,8 @@ func platformPresets(t *testing.T) []preset {
 // isFake reports presets whose first transmission carries other bytes. On
 // loopback no router drops the low-TTL transmission. On Windows the server
 // then receives the fake bytes and cannot complete the handshake; on Linux
-// the receiver reads the shared page after the wrapper rewrote it with the
-// original bytes, so the handshake completes. Both are expected here.
+// the first connection reports that, and the next fakes on this path carry
+// the original bytes, so the handshake completes. Both are expected here.
 func isFake(p preset) bool { return p.Options.Fake != nil }
 
 func TestProbeEveryPresetOnLoopback(t *testing.T) {
@@ -132,6 +132,7 @@ func TestClassify(t *testing.T) {
 		classEOF:         fmt.Errorf("wrapped: %w", io.ErrUnexpectedEOF),
 		classTLSAlert:    errors.New("remote error: tls: handshake failure"),
 		classLocal:       fmt.Errorf("x: %w", desync.ErrFakeUnsupported),
+		classFakeReached: fmt.Errorf("x: %w", desync.ErrFakeReachedServer),
 		classCanceled:    context.Canceled,
 		classOther:       errors.New("something else"),
 	}

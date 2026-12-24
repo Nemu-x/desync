@@ -234,7 +234,7 @@ func testLinuxFakeEgressQueue(t *testing.T) {
 
 // The hold keeps the low hop limit and delays the tail; Fake.Timeout cuts it
 // short, and the write deadline and Close end it with everything restored.
-func TestLinuxFakeHold(t *testing.T) {
+func TestLinuxLowHopFakeHold(t *testing.T) {
 	real, fake, tail := bytes.Repeat([]byte{'r'}, 300), bytes.Repeat([]byte{'f'}, 300), []byte("tail")
 	for _, tc := range []struct {
 		name          string
@@ -250,7 +250,8 @@ func TestLinuxFakeHold(t *testing.T) {
 		{name: "close", hold: 20 * time.Second, timeout: time.Minute, stop: "close", min: 100 * time.Millisecond, max: 10 * time.Second, want: net.ErrClosed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			client, _ := loopbackPair(t, "tcp4")
+			client, server := loopbackPair(t, "tcp4")
+			dropLowHop(t, server, false) // an arriving fake ends the hold
 			before := tcpHop(t, client)
 			w := WrapConn(client, Options{Fake: &FakeOptions{TTL: 3, Hold: tc.hold, Timeout: tc.timeout}}).(*Conn)
 			start := time.Now()
