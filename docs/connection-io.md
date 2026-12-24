@@ -180,7 +180,7 @@ A slot cannot be released while its request is pending: the kernel would still c
 
 The limit itself remains. On loopback a request completed together with the acknowledgement of its bytes; if that holds on a real path, each fake occupies a slot for at least a round trip, more because the expired low-TTL packet has to be retransmitted. So connections opened at once are still serialized in pairs, and with more stuck connections in line than slots a waiting one can still run out of time. A shorter `Fake.Timeout` frees slots sooner, at the price of giving up on slow paths. Requests of other programs count towards the system's limit too, and the wrapper cannot see them.
 
-Measured on Windows 11 Pro over loopback, with a peer that takes the bytes 300 ms after the slot was assigned, about what one retransmission costs:
+Measured on Windows 11 Pro over loopback, with a peer that takes the bytes 300 ms after the slot was assigned:
 
 | Connections at once | Sent | `ErrFakeBusy` after 3 s |
 | --- | --- | --- |
@@ -188,7 +188,7 @@ Measured on Windows 11 Pro over loopback, with a peer that takes the bytes 300 m
 | 20 | 20, the last after 3.0 s | 0 |
 | 40 | 20 | 20 |
 
-So a burst overflows the queue without any stuck connection. With one stuck connection arriving every 150 ms, 20 of 20 healthy ones failed with `ErrFakeBusy`. More slots are no remedy: with two requests pending in the kernel, a further one was accepted, but sent only after the file held the original bytes again. The server got the plain ClientHello and no decoy in 10 of 10 attempts, while with one request pending the decoy went out in 5 of 5.
+A fake holds its slot until TCP has retransmitted the piece and the server acknowledged it. On one real network that took 21 to 104 ms (median per server, five servers, `fake-ttl3`), so two slots send some 60 to 280 fakes in 3 s there and fewer on slower paths. A burst can overflow the queue without any stuck connection. With one stuck connection arriving every 150 ms, 20 of 20 healthy ones failed with `ErrFakeBusy`. More slots are no remedy: with two requests pending in the kernel, a further one was accepted, but sent only after the file held the original bytes again. The server got the plain ClientHello and no decoy in 10 of 10 attempts, while with one request pending the decoy went out in 5 of 5.
 
 ## Windows native fake socket options
 
