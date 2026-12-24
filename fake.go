@@ -16,6 +16,11 @@ var (
 	// would be the first TCP piece, which Disorder or OOB already sends. It
 	// is returned before any byte is written.
 	ErrFakeFirstPiece = errors.New("desync: the fake piece is the first TCP piece, which Disorder/OOB send; add a split position before the fake prefix")
+	// ErrFakePrefix reports that Fake.Prefix does not leave bytes on both
+	// sides within this ClientHello. It is returned before any byte is
+	// written; the hello is not sent without the configured fake. Validate
+	// returns it for a prefix that fits no ClientHello.
+	ErrFakePrefix = errors.New("desync: the fake prefix is outside the ClientHello")
 )
 
 // FakeOptions changes one TCP piece's initial transmission to low-TTL decoy
@@ -39,7 +44,10 @@ type FakeOptions struct {
 	AutoTTL *AutoTTL
 	// Prefix is the end of the fake piece, measured after TLS record
 	// fragmentation. Negative offsets count from the end; zero defaults to
-	// -1 (all but the last byte).
+	// -1 (all but the last byte). ClientHello sizes differ between clients
+	// and connections: a prefix outside the hello fails the write with
+	// ErrFakePrefix before any byte is sent. Negative offsets close to the
+	// end fit every hello.
 	Prefix int
 	// Payload defaults to ByeDPI v0.17.3's MIT-licensed TLS template.
 	// It is zero-padded or truncated to the fake piece's length.
@@ -78,6 +86,16 @@ type FakeOptions struct {
 // SupportsFake reports platform availability, not effectiveness on a network.
 func SupportsFake() bool { return supportsFake }
 
+// maxTransformedHello is the size no transformed ClientHello reaches: the
+// largest accepted input plus a header for every possible record cut.
+func (o Options) maxTransformedHello() int {
+	cuts := len(o.TLSRec)
+	if o.Random != nil {
+		cuts += randomCutCapacity(o.Random.TLSRec)
+	}
+	return o.ClientHello.limits().wireSize() + recordHeaderLen*cuts + 1
+}
+
 func (o Options) Validate() error {
 	if o.SplitDelay < 0 {
 		return fmt.Errorf("desync: split delay must not be negative")
@@ -99,6 +117,9 @@ func (o Options) Validate() error {
 	}
 	if err := o.Fake.validateTTL(); err != nil {
 		return err
+	}
+	if max := o.maxTransformedHello(); o.Fake.Prefix >= max || o.Fake.Prefix <= -max {
+		return fmt.Errorf("%w: prefix %d is outside every ClientHello of at most %d bytes", ErrFakePrefix, o.Fake.Prefix, max-1)
 	}
 	if o.Fake.Timeout < 0 {
 		return fmt.Errorf("desync: fake timeout must not be negative")
@@ -122,13 +143,14 @@ func fakePrefixLength(size, pos int) (int, error) {
 	if pos == 0 {
 		pos = -1
 	}
-	if pos < 0 {
-		pos += size
+	at := pos
+	if at < 0 {
+		at += size
 	}
-	if pos <= 0 || pos >= size {
-		return 0, fmt.Errorf("desync: fake prefix must leave at least one original byte")
+	if at <= 0 || at >= size {
+		return 0, fmt.Errorf("%w: prefix %d, ClientHello %d bytes", ErrFakePrefix, pos, size)
 	}
-	return pos, nil
+	return at, nil
 }
 
 func fakePayload(data []byte, size int) []byte {
