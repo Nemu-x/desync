@@ -1,0 +1,270 @@
+//go:build linux
+
+package desync
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"testing"
+	"time"
+)
+
+func forgetFakePaths(t testing.TB) {
+	t.Helper()
+	forget := func() {
+		fakePaths.mu.Lock()
+		fakePaths.paths = nil
+		fakePaths.mu.Unlock()
+	}
+	forget()
+	t.Cleanup(forget)
+}
+
+// On loopback every hop limit reaches the server, like a fixed TTL does with
+// a server a few hops away. One connection finds out and says so; the next
+// ones must work. Without the check every connection delivered the decoy to
+// the server and failed.
+func TestLinuxFakeReachesServer(t *testing.T) {
+	garbage := bytes.Repeat([]byte{'X'}, 600)
+	split := []Pos{{Offset: 1, FromSNI: true}}
+	for name, opts := range map[string]Options{
+		"fake":           {Fake: &FakeOptions{TTL: 3, Payload: garbage}},
+		"fake-prefix":    {Fake: &FakeOptions{TTL: 3, Payload: garbage, Prefix: 40}},
+		"fake-tlsrec":    {TLSRec: split, Fake: &FakeOptions{TTL: 3, Payload: garbage}},
+		"split-fake":     {Split: split, Fake: &FakeOptions{TTL: 3, Payload: garbage}},
+		"fake-split":     {Split: split, Fake: &FakeOptions{TTL: 3, Payload: garbage, Prefix: 20}},
+		"fake-sni":       {Fake: &FakeOptions{TTL: 3, SNI: []string{"decoy.example"}, Randomize: true}},
+		"oob-split-fake": {Split: split, OOB: &OOBOptions{}, Fake: &FakeOptions{TTL: 3, Payload: garbage}},
+	} {
+		for _, network := range []string{"tcp4", "tcp6"} {
+			opts := opts
+			t.Run(name+"/"+network, func(t *testing.T) {
+				forgetFakePaths(t)
+				fds := openFDs(t)
+				hello := captureHello(t, "example.test")
+				client, server := loopbackPair(t, network)
+				go func() { _, _ = io.Copy(io.Discard, server) }()
+				w := WrapConn(client, opts)
+				_ = w.SetDeadline(time.Now().Add(5 * time.Second))
+				if n, err := w.Write(hello); !errors.Is(err, ErrFakeReachedServer) || n >= len(hello) {
+					t.Fatalf("Write: %d %v, want ErrFakeReachedServer", n, err)
+				}
+				if _, err := client.Write([]byte("x")); !errors.Is(err, net.ErrClosed) {
+					t.Fatalf("the corrupted connection is still open: %v", err)
+				}
+				_ = server.Close()
+				for i := 0; i < 3; i++ {
+					linuxFakeStream(t, network, opts, false)
+				}
+				if len(fakeSlots) != 0 {
+					t.Fatalf("pending fake resources: %d", len(fakeSlots))
+				}
+				if after := openFDs(t); after > fds+8 { // the pairs close with the test
+					t.Fatalf("file descriptors leaked: %d -> %d", fds, after)
+				}
+			})
+		}
+	}
+}
+
+// linuxFakeStream sends a hello and a tail and checks the bytes the server
+// reads; the fake payload is left as it is.
+func linuxFakeStream(t *testing.T, network string, opts Options, drop bool) *net.TCPConn {
+	t.Helper()
+	client, server := loopbackPair(t, network)
+	if drop {
+		dropLowHop(t, server, network == "tcp6")
+	}
+	hello, tail := captureHello(t, "example.test"), []byte("after the hello")
+	want := FragmentRecord(hello, resolve(opts.TLSRec, mustParse(t, hello), recordHeaderLen, len(hello)))
+	want = append(append([]byte(nil), want...), tail...)
+	read := readUntil(server, tail)
+	w := WrapConn(client, opts)
+	_ = w.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	for _, p := range [][]byte{hello, tail} {
+		if n, err := w.Write(p); err != nil || n != len(p) {
+			t.Fatalf("Write: %d %v", n, err)
+		}
+	}
+	if got := <-read; !bytes.Equal(got, want) {
+		t.Fatalf("server stream changed: got %q, want %q", got, want)
+	}
+	return client
+}
+
+func fakePathKnown(t *testing.T, c net.Conn, ttl int) bool {
+	t.Helper()
+	key, ok := fakePathOf(c)
+	if !ok {
+		t.Fatal("no path")
+	}
+	return fakePaths.reaches(key, ttl, time.Now())
+}
+
+// A path that became longer than the remembered one must get its decoys back,
+// and an expired fake must not be taken for one that arrived.
+func TestLinuxLowHopFakePathGrows(t *testing.T) {
+	garbage := bytes.Repeat([]byte{'X'}, 600)
+	for name, opts := range map[string]Options{
+		"fake":       {Fake: &FakeOptions{TTL: 3, Payload: garbage}},
+		"split-fake": {Split: []Pos{{Offset: 1, FromSNI: true}}, Fake: &FakeOptions{TTL: 3, Payload: garbage}},
+	} {
+		opts := opts
+		t.Run(name, func(t *testing.T) {
+			forgetFakePaths(t)
+			client, server := loopbackPair(t, "tcp4")
+			go func() { _, _ = io.Copy(io.Discard, server) }()
+			if _, err := WrapConn(client, opts).Write(captureHello(t, "example.test")); !errors.Is(err, ErrFakeReachedServer) {
+				t.Fatalf("Write: %v, want ErrFakeReachedServer", err)
+			}
+			for i := 0; i < 5; i++ {
+				c := linuxFakeStream(t, "tcp4", opts, true)
+				if known := fakePathKnown(t, c, 3); known != (i < fakePathMisses-1) {
+					t.Fatalf("connection %d: path remembered as short: %v", i, known)
+				}
+			}
+		})
+	}
+	t.Run("disorder-fake", func(t *testing.T) {
+		forgetFakePaths(t)
+		opts := Options{Split: []Pos{{Offset: 1, FromSNI: true}}, Disorder: true, Fake: &FakeOptions{TTL: 3, Payload: garbage}}
+		for i := 0; i < 20; i++ {
+			c := linuxFakeStream(t, "tcp4", opts, true)
+			if fakePathKnown(t, c, 3) {
+				t.Fatalf("connection %d: an expired fake was taken for one that arrived", i)
+			}
+		}
+	})
+}
+
+// The wait for the verdict ends with the deadline and Close, and never turns
+// a hello that was sent into an error.
+func TestLinuxFakeVerdictWaitBounded(t *testing.T) {
+	forgetFakePaths(t)
+	client, server := loopbackPair(t, "tcp4")
+	obs, err := newAckObserver(must(client.SyscallConn()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := WrapConn(client, Options{Fake: &FakeOptions{TTL: 3}}).(*Conn)
+	watch := newFakeWatch(obs)
+	if watch == nil {
+		t.Skip("TCP_INFO has no tcpi_bytes_acked")
+	}
+	watch.restored()
+	_ = server
+	start := time.Now()
+	if v := w.awaitVerdict(watch); v != fakeUnknown {
+		t.Fatalf("verdict %d without any transmission", v)
+	}
+	if d := time.Since(start); d > 2*fakeVerdictWaitMax {
+		t.Fatalf("waited %v", d)
+	}
+	_ = w.Close()
+	start = time.Now()
+	if v := w.awaitVerdict(watch); v != fakeUnknown || time.Since(start) > fakeVerdictWaitMax {
+		t.Fatalf("after Close: verdict %d in %v", v, time.Since(start))
+	}
+}
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+func TestFakeWatchJudge(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		queued, low bool
+		p           tcpProgress
+		want        fakeVerdict
+	}{
+		{"nothing yet", false, true, tcpProgress{acked: 100, unacked: 1}, fakeUnknown},
+		{"acked in the hold", false, true, tcpProgress{acked: 101}, fakeReached},
+		{"acked in the hold after a low-hop probe", false, true, tcpProgress{acked: 101, retrans: 8}, fakeReached},
+		{"later segment sacked in the hold", false, true, tcpProgress{acked: 100, unacked: 2, sacked: 1}, fakeReached},
+		{"acked after the hold", false, false, tcpProgress{acked: 300, retrans: 7}, fakeReached},
+		{"retransmitted, then acked", false, false, tcpProgress{acked: 300, retrans: 8}, fakeExpired},
+		{"tail sacked, not yet retransmitted", false, false, tcpProgress{acked: 100, unacked: 2, sacked: 1, retrans: 7}, fakeUnknown},
+		{"tail sacked, retransmitted", false, false, tcpProgress{acked: 100, unacked: 2, sacked: 1, retrans: 8}, fakeExpired},
+		// Disorder: the piece before the fake is lost.
+		{"disorder: fake sacked", true, true, tcpProgress{acked: 50, unacked: 2, sacked: 1}, fakeReached},
+		{"disorder: fake and tail sacked", true, false, tcpProgress{acked: 50, unacked: 3, sacked: 2, retrans: 8}, fakeReached},
+		{"disorder: only the tail sacked", true, false, tcpProgress{acked: 50, unacked: 3, sacked: 1, retrans: 8}, fakeUnknown},
+		{"disorder: both retransmitted, first lost again", true, false, tcpProgress{acked: 50, unacked: 3, sacked: 2, retrans: 9}, fakeUnknown},
+		{"disorder: all acked", true, false, tcpProgress{acked: 300, retrans: 9}, fakeUnknown},
+	} {
+		w := &fakeWatch{start: 100, queued: tc.queued, low: tc.low, retrans: 7}
+		if got := w.judge(tc.p); got != tc.want {
+			t.Errorf("%s: verdict %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestFakePathCache(t *testing.T) {
+	now := time.Now()
+	key := func(i int) fakePathKey {
+		return fakePathKey{remote: netip.PrefixFrom(netip.AddrFrom4([4]byte{10, byte(i >> 8), byte(i), 0}), 24)}
+	}
+	var f fakePathCache
+	want := func(k fakePathKey, ttl int, at time.Time, reaches bool) {
+		t.Helper()
+		if got := f.reaches(k, ttl, at); got != reaches {
+			t.Fatalf("ttl %d: %v, want %v", ttl, got, reaches)
+		}
+	}
+	f.record(key(0), 5, fakeExpired, now)
+	f.record(key(0), 5, fakeUnknown, now)
+	want(key(0), 5, now, false)
+	f.record(key(0), 5, fakeReached, now)
+	want(key(0), 4, now, false)
+	want(key(0), 5, now, true)
+	want(key(0), 8, now, true)
+	want(key(1), 8, now, false)
+	want(key(0), 5, now.Add(fakePathTTL), false)
+	f.record(key(0), 8, fakeReached, now)
+	want(key(0), 5, now, true)
+	for i := 0; i < 5; i++ { // a lower hop limit says nothing about this one
+		f.record(key(0), 4, fakeExpired, now)
+	}
+	want(key(0), 5, now, true)
+	for i := 0; i < 5; i++ { // single losses
+		f.record(key(0), 5, fakeExpired, now)
+		f.record(key(0), 5, fakeReached, now)
+	}
+	want(key(0), 5, now, true)
+	for i := 0; i < fakePathMisses; i++ {
+		f.record(key(0), 5, fakeExpired, now)
+	}
+	want(key(0), 5, now, false)
+	for i := 0; i < 3*fakePathsMax; i++ {
+		f.record(key(i), 5, fakeReached, now.Add(time.Duration(i)))
+	}
+	if n := len(f.paths); n != fakePathsMax {
+		t.Fatalf("%d paths, want %d", n, fakePathsMax)
+	}
+	want(key(3*fakePathsMax-1), 5, now, true)
+
+	for _, tc := range []struct{ remote, prefix string }{
+		{"192.0.2.77", "192.0.2.0/24"}, {"::ffff:192.0.2.77", "192.0.2.0/24"}, {"2001:db8:1:2::3", "2001:db8:1::/48"},
+	} {
+		k, ok := fakePathOf(addrConn{remote: &net.TCPAddr{IP: net.ParseIP(tc.remote)}, local: &net.TCPAddr{IP: net.ParseIP("10.0.0.1")}})
+		if got := fmt.Sprint(k.local, " ", k.remote); !ok || got != "10.0.0.1 "+tc.prefix {
+			t.Fatalf("%s: %s %v", tc.remote, got, ok)
+		}
+	}
+}
+
+type addrConn struct {
+	net.Conn
+	local, remote net.Addr
+}
+
+func (c addrConn) LocalAddr() net.Addr  { return c.local }
+func (c addrConn) RemoteAddr() net.Addr { return c.remote }

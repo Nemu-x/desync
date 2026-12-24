@@ -89,7 +89,7 @@ jobs:
       - name: Low-hop drop test (root)
         if: runner.os == 'Linux'
         shell: bash
-        run: sudo env "PATH=$PATH" GOTOOLCHAIN="$GOTOOLCHAIN" GOWORK="$GOWORK" GOFLAGS="$GOFLAGS" DESYNC_REQUIRE_LOWHOP=1 go test -count=1 -timeout=2m -run '^TestLinuxLowHopDropRetransmitsOriginal$' -v .
+        run: sudo env "PATH=$PATH" GOTOOLCHAIN="$GOTOOLCHAIN" GOWORK="$GOWORK" GOFLAGS="$GOFLAGS" DESYNC_REQUIRE_LOWHOP=1 go test -count=1 -timeout=2m -run '^TestLinuxLowHop' -v .
       - name: Coverage summary
         if: always() && hashFiles('coverage.out') != ''
         shell: bash

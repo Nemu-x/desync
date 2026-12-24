@@ -21,6 +21,13 @@ var (
 	// written; the hello is not sent without the configured fake. Validate
 	// returns it for a prefix that fits no ClientHello.
 	ErrFakePrefix = errors.New("desync: the fake prefix is outside the ClientHello")
+	// ErrFakeReachedServer reports that the server received the fake bytes:
+	// the fake's hop limit is not below the length of the path. The handshake
+	// on this connection cannot succeed and the connection is closed; nothing
+	// of the hello was understood by the server, so a new connection may send
+	// it again. The next fakes on this path carry the original bytes instead
+	// (see FakeOptions). Reported on Linux and Android only.
+	ErrFakeReachedServer = errors.New("desync: the fake reached the server; its TTL is too high for this path")
 )
 
 // FakeOptions changes one TCP piece's initial transmission to low-TTL decoy

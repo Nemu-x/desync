@@ -3,6 +3,7 @@
 package desync
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -223,31 +224,68 @@ func (c *Conn) sendFakePiece(real, payload []byte, queued bool, rest func() erro
 			return err
 		}
 	}
-	if err := c.acquireFakeSlot(); err != nil {
-		return err
-	}
-	defer func() { <-fakeSlots }()
-	start = time.Now() // the wait for a slot is not part of the operation
-	op, err := newSpliceFake(payload)
+	path, pathOK := fakePathOf(c.Conn)
+	watch, harmless, err := c.transmitFake(raw, obs, path, real, payload, ttl)
 	if err != nil {
+		if errors.Is(err, ErrFakeReachedServer) && pathOK {
+			fakePaths.record(path, ttl, fakeReached, time.Now())
+		}
 		return err
-	}
-	if err := c.spliceFake(raw, obs, op, real, ttl, start); err != nil {
-		return fmt.Errorf("desync: TCP fake: %w", err)
 	}
 	// The original piece is in place and the hop limit restored: the later
 	// pieces and every retransmission go out normally.
-	return rest()
+	if err := rest(); err != nil || watch == nil {
+		return err
+	}
+	verdict := c.awaitVerdict(watch)
+	if pathOK {
+		fakePaths.record(path, ttl, verdict, time.Now())
+	}
+	if verdict == fakeReached && !harmless {
+		return ErrFakeReachedServer
+	}
+	return nil
+}
+
+// transmitFake sends the piece with payload at the low hop limit and leaves
+// the original bytes in its place. It holds a fake slot meanwhile. On a path
+// that ttl is known to reach, the decoy would replace the hello at the server:
+// the original bytes are sent at the same hop limit instead, and arrive as the
+// decoy did, or show that the path is longer now. harmless reports that the
+// bytes sent were the original ones. The watch is nil on a socket that does
+// not report its progress.
+func (c *Conn) transmitFake(raw syscall.RawConn, obs ackObserver, path fakePathKey, real, payload []byte, ttl int) (watch *fakeWatch, harmless bool, err error) {
+	if err := c.acquireFakeSlot(); err != nil {
+		return nil, false, err
+	}
+	defer func() { <-fakeSlots }()
+	start := time.Now() // the wait for a slot is not part of the operation
+	if fakePaths.reaches(path, ttl, start) {
+		payload = real
+	}
+	op, err := newSpliceFake(payload)
+	if err != nil {
+		return nil, false, err
+	}
+	watch = newFakeWatch(obs)
+	if err := c.spliceFake(raw, obs, op, watch, real, ttl, start); err != nil {
+		if err == ErrFakeReachedServer {
+			return nil, false, err
+		}
+		return nil, false, fmt.Errorf("desync: TCP fake: %w", err)
+	}
+	return watch, bytes.Equal(payload, real), nil
 }
 
 // spliceFake transmits the fake prefix with the low hop limit. Whatever
 // happens, the page is rewritten with the original bytes, then the hop limit
 // is restored, then the resources are released.
-func (c *Conn) spliceFake(raw syscall.RawConn, obs ackObserver, op *spliceFake, real []byte, ttl int, start time.Time) (err error) {
+func (c *Conn) spliceFake(raw syscall.RawConn, obs ackObserver, op *spliceFake, watch *fakeWatch, real []byte, ttl int, start time.Time) (err error) {
 	defer func() {
 		op.restore(real)
 		op.release()
 	}()
+	harmless := bytes.Equal(op.page[:len(real)], real)
 	saved, err := lowerHop(raw, ttl)
 	if err != nil {
 		return err
@@ -256,6 +294,9 @@ func (c *Conn) spliceFake(raw syscall.RawConn, obs ackObserver, op *spliceFake, 
 		// The page must hold the original bytes before a normal hop limit
 		// lets a retransmission reach the server.
 		op.restore(real)
+		if watch != nil {
+			watch.restored()
+		}
 		if restoreErr := restoreHop(raw, saved); restoreErr != nil {
 			err = errors.Join(err, restoreErr)
 		}
@@ -293,13 +334,28 @@ func (c *Conn) spliceFake(raw syscall.RawConn, obs ackObserver, op *spliceFake, 
 	}
 	// The segment may still wait in a local egress queue, which reads the
 	// page when it sends it. The fake was handed over in time, so running out
-	// of Timeout only shortens the hold.
+	// of Timeout only shortens the hold. Bytes that equal the original need
+	// none.
 	hold := c.opts.Fake.hold()
 	if left := remaining(); hold > left {
 		hold = left
 	}
-	if hold <= 0 {
+	if hold <= 0 || harmless {
 		return nil
 	}
-	return c.waitWriteDelay(hold)
+	if watch == nil {
+		return c.waitWriteDelay(hold)
+	}
+	verdict := fakeUnknown
+	err = c.poll(hold, errFakeNoVerdict, "fake hold", func() (bool, error) {
+		verdict, _ = watch.verdict()
+		return verdict == fakeReached, nil
+	})
+	if err == errFakeNoVerdict {
+		return nil // held for the whole time
+	}
+	if err == nil {
+		return ErrFakeReachedServer
+	}
+	return err
 }
