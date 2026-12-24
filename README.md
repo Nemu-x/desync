@@ -336,7 +336,7 @@ The optional [`controller`](docs/controller.md) package picks a verified strateg
 
 To find a strategy first, see [testing on your network](#testing-on-your-network).
 
-A minimal SOCKS5 CONNECT proxy for trying methods on a real network:
+A small proxy for trying methods on a real network. One port takes SOCKS5 (CONNECT only) and HTTP proxy clients:
 
 ```sh
 go run ./cmd/desync-socks -listen 127.0.0.1:10802 -tlsrec 3+s
@@ -349,7 +349,23 @@ go run ./cmd/desync-socks -listen 127.0.0.1:10802 -fake -1 -ttl 4 -fake-sni www.
 go run ./cmd/desync-socks -listen 127.0.0.1:10802 -split 1+s -disorder -fake -1 -ttl 4
 ```
 
-Point the application under test at the SOCKS endpoint. It does not change system proxy settings, has no authentication and no UDP.
+Point the application or the browser at `127.0.0.1:10802` as a SOCKS5 or an HTTP proxy. It does not change system proxy settings and has no UDP. The methods apply to TLS connections; plain `http://` requests are passed on as they are.
+
+**Name lookup.** Where the network forges DNS answers, `-doh` looks names up over HTTPS. Give the server by address, so that its own name needs no lookup:
+
+```sh
+go run ./cmd/desync-socks -tlsrec 1+s -doh https://1.1.1.1/dns-query
+```
+
+If that server fails, the connection fails: the system resolver is not asked instead. With SOCKS5 the client must leave the lookup to the proxy (`socks5h://` in curl); HTTP proxy clients always do.
+
+**Other machines.** By default only this machine can connect. An address that others can reach, such as `:10802`, needs a password for both protocols, otherwise the program does not start:
+
+```sh
+DESYNC_PROXY_AUTH=user:password go run ./cmd/desync-socks -listen 192.168.1.2:10802 -tlsrec 1+s
+```
+
+`-auth user:password` does the same, but other users of the machine can read it in the process list. The password travels unencrypted, as SOCKS5 and HTTP proxies send it, so do not offer the proxy to the internet.
 
 ## Testing on your network
 
