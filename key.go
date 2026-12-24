@@ -99,6 +99,10 @@ func (o Options) Key() string {
 	if o.Disorder {
 		b.WriteString(";disorder=1")
 	}
+	if o.RecordVersion != 0 {
+		b.WriteString(";recver=")
+		b.WriteString(strconv.FormatUint(uint64(o.RecordVersion), 16))
+	}
 	if o.OOB != nil {
 		b.WriteString(";oob=")
 		b.WriteString(strconv.Itoa(int(o.OOB.urgentByte())))

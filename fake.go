@@ -82,6 +82,9 @@ func (o Options) Validate() error {
 	if o.SplitDelay < 0 {
 		return fmt.Errorf("desync: split delay must not be negative")
 	}
+	if v := o.RecordVersion; v != 0 && (v < 0x0301 || v > VersionTLS13Record) {
+		return fmt.Errorf("desync: record version %#04x is not 0x0301 to 0x0304", v)
+	}
 	if err := o.ClientHello.validate(); err != nil {
 		return err
 	}
