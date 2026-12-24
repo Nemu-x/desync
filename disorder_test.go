@@ -177,11 +177,11 @@ func (c *hopConn) Write(p []byte) (int, error) {
 // observeOOB routes the test's urgent sends through rec.
 func observeOOB(t *testing.T, rec *hopConn) {
 	t.Helper()
-	sendOOBFunc = func(raw syscall.RawConn, p []byte) (int, error) {
+	sendOOBFunc = func(raw syscall.RawConn, p []byte, abort func() error) (int, error) {
 		if err := rec.record(p, true); err != nil {
 			return 0, err
 		}
-		return sendOOB(raw, p)
+		return sendOOB(raw, p, abort)
 	}
 	t.Cleanup(func() { sendOOBFunc = sendOOB })
 }

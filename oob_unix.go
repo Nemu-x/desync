@@ -11,8 +11,8 @@ const supportsOOB = true
 
 // sendOOB writes p with MSG_OOB, which marks its last byte as urgent data.
 // It waits for socket space through the runtime poller, so the underlying
-// connection's write deadline and Close bound it.
-func sendOOB(raw syscall.RawConn, p []byte) (int, error) {
+// connection's write deadline and Close bound it; abort is not needed.
+func sendOOB(raw syscall.RawConn, p []byte, _ func() error) (int, error) {
 	var n int
 	var opErr error
 	err := raw.Write(func(fd uintptr) bool {

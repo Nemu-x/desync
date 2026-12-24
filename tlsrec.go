@@ -48,6 +48,22 @@ func (f helloFrame) normalizeCuts(cuts []int, recordOnly bool) []int {
 	return unique
 }
 
+// VersionTLS13Record is the TLS 1.3 number as a record version. TLS 1.3 itself
+// never sends it: its records say 0x0301 or 0x0303.
+const VersionTLS13Record = 0x0304
+
+// setRecordVersion returns a copy of wire in which every record of the hello
+// has the version. wire is the caller's buffer and stays as it is, and so does
+// what follows the hello.
+func setRecordVersion(wire []byte, frame helloFrame, version uint16) []byte {
+	out := append([]byte(nil), wire...)
+	for i := 0; i < frame.records.count; i++ {
+		start := frame.records.at(i).start
+		out[start+1], out[start+2] = byte(version>>8), byte(version)
+	}
+	return out
+}
+
 // fragmentHello preserves original record boundaries/versions and any bytes
 // coalesced after the hello. Only explicitly requested interior cuts add headers.
 func fragmentHello(wire []byte, frame helloFrame, cuts []int) []byte {
