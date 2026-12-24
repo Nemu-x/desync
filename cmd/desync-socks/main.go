@@ -6,6 +6,7 @@
 //	desync-socks -listen 127.0.0.1:10802 -tlsrec 1+s
 //	desync-socks -tlsrec 1+s,3+s -split 1+s
 //	desync-socks -split 1+s -split-wait acked
+//	desync-socks -record-version 0x0304 -tlsrec 1+s
 //	desync-socks -split 1+s -disorder
 //	desync-socks -split 3+s -oob
 //	desync-socks -tlsrec 1+s -fake -1 -ttl 4
@@ -32,6 +33,7 @@ import (
 func main() {
 	listen := flag.String("listen", "127.0.0.1:10802", "address to listen on")
 	tlsrec := flag.String("tlsrec", "", "split the ClientHello into TLS records at these positions, e.g. 1+s,3+s")
+	recordVersion := flag.String("record-version", "", "version in the TLS record headers of the ClientHello, 0x0301 to 0x0304 (default: as the client sent it)")
 	split := flag.String("split", "", "send the ClientHello in separate TCP writes at these positions")
 	delay := flag.Duration("split-delay", 0, "pause between TCP pieces")
 	wait := flag.String("split-wait", "none", "before each further TCP piece, wait until the previous bytes are sent or acked: none, sent, acked")
@@ -42,6 +44,7 @@ func main() {
 	oob := flag.Bool("oob", false, "send one out-of-band byte after the first TCP piece (needs -split; with -disorder: disoob)")
 	oobByte := flag.String("oob-byte", "a", "the out-of-band byte: one character or a 0x-prefixed hex value (0x00 selects the default a)")
 	fakeTimeout := flag.Duration("fake-timeout", 3*time.Second, "maximum duration of a native fake operation")
+	fakeHold := flag.Duration("fake-hold", 0, "Linux: how long the fake bytes stay in place after the kernel took the fake piece, delaying the rest of the ClientHello (0: library default 20ms)")
 	fakeSNI := flag.String("fake-sni", "", "server names for the decoy ClientHello, comma-separated, one drawn per connection; * ? # are random alphanumeric/letter/digit")
 	fakeMod := flag.String("fake-tls-mod", "", "decoy ClientHello changes, comma-separated: rand (random, session ID, key shares), orig (build the decoy from the real ClientHello)")
 	fakeOffset := flag.Int("fake-offset", 0, "start the decoy transmission at this byte of the decoy")
@@ -57,7 +60,7 @@ func main() {
 		opts.OOB = &desync.OOBOptions{Byte: b}
 	}
 	if *fake != 0 {
-		opts.Fake = &desync.FakeOptions{TTL: *ttl, Prefix: *fake, Timeout: *fakeTimeout, Offset: *fakeOffset}
+		opts.Fake = &desync.FakeOptions{TTL: *ttl, Prefix: *fake, Timeout: *fakeTimeout, Hold: *fakeHold, Offset: *fakeOffset}
 		opts.Fake.SNI = splitList(*fakeSNI)
 		for _, m := range splitList(*fakeMod) {
 			switch m {
@@ -69,10 +72,17 @@ func main() {
 				log.Fatalf("unknown -fake-tls-mod %q: want rand or orig", m)
 			}
 		}
-	} else if *fakeSNI != "" || *fakeMod != "" || *fakeOffset != 0 {
-		log.Fatal("-fake-sni, -fake-tls-mod and -fake-offset need -fake")
+	} else if *fakeSNI != "" || *fakeMod != "" || *fakeOffset != 0 || *fakeHold != 0 {
+		log.Fatal("-fake-hold, -fake-sni, -fake-tls-mod and -fake-offset need -fake")
 	}
 	var err error
+	if *recordVersion != "" {
+		v, err := strconv.ParseUint(*recordVersion, 0, 16)
+		if err != nil || v == 0 {
+			log.Fatalf("bad -record-version %q: want 0x0301 to 0x0304", *recordVersion)
+		}
+		opts.RecordVersion = uint16(v)
+	}
 	if opts.SplitWait, err = desync.ParseSplitWait(*wait); err != nil {
 		log.Fatal(err)
 	}
@@ -93,7 +103,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	log.Printf("desync-socks on %s (tlsrec=%v split=%v delay=%v wait=%v disorder=%v oob=%v fake=%d ttl=%d fake-sni=%q fake-tls-mod=%q)", ln.Addr(), opts.TLSRec, opts.Split, *delay, opts.SplitWait, *disorder, *oob, *fake, *ttl, *fakeSNI, *fakeMod)
+	log.Printf("desync-socks on %s (record-version=%#x tlsrec=%v split=%v delay=%v wait=%v disorder=%v oob=%v fake=%d ttl=%d fake-sni=%q fake-tls-mod=%q)", ln.Addr(), opts.RecordVersion, opts.TLSRec, opts.Split, *delay, opts.SplitWait, *disorder, *oob, *fake, *ttl, *fakeSNI, *fakeMod)
 	for {
 		c, err := ln.Accept()
 		if err != nil {

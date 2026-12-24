@@ -41,7 +41,8 @@ workflow configuration; inspect the actual Actions result for a given revision.
 The separate `Binaries` workflow (`.github/workflows/binaries.yml`) builds both
 commands for windows, linux and darwin (amd64, arm64) and android/arm64 on every
 push to `main` (artifact `desync-binaries`, with `SHA256SUMS`) and attaches them
-to the GitHub release of a `v*` tag.
+to the GitHub release of a `v*` tag, after the `CI` checks passed on that tag. Only
+the job that uploads to the release has write access to the repository.
 The module's declared minimum remains Go 1.20 and it uses only the standard library.
 
 ## Real-network measurements with desync-probe

@@ -91,7 +91,7 @@ discovery try cheap strategies first. UDP preset IDs (`u...`) select a
 | Positive cache TTL | 30 minutes | 7 days |
 | Negative result/candidate cooldown TTL | 30 seconds | 1 hour |
 | Stale TTL | disabled | 24 hours, explicit opt-in |
-| Probe timeout, including semaphore queue | 2 seconds | 1 minute |
+| Probe timeout, from the start of the callback (the slot queue is not counted) | 2 seconds | 1 minute |
 | Discovery timeout, including all attempts/queues | 10 seconds | 5 minutes |
 | Distinct attempts per discovery | 8 | 256 |
 | Global callback slots | 2 | 64 |
@@ -112,6 +112,7 @@ of unused destinations. Failed refreshes are throttled by the negative TTL.
 
 Concurrent requests for the same key share one discovery. Canceling a waiter
 detaches only that waiter; foreground work is canceled when no waiters remain.
+A request that arrives after that starts its own discovery.
 An opted-in background discovery is owned by the controller instead. Different
 destinations remain subject to the global callback and discovery caps.
 
@@ -145,7 +146,8 @@ queues, probes and discoveries have cancellation paths. `Close` cancels all work
 its context cannot be killed in Go: the caller's wait still ends, but that callback
 retains its global slot until it actually returns. Releasing the slot on timeout
 would allow unbounded stuck callbacks and is deliberately avoided. A discovery
-deadline is negative-cached even when its callback has not returned. A late proof
+deadline is negative-cached even when its callback has not returned, but not when
+a probe was still waiting for a slot: that says nothing about the target. A late proof
 after its deadline/close/invalidation never becomes a cached success.
 
 There are no retry sleeps or ACK-detection heuristics. Timeouts use monotonic Go

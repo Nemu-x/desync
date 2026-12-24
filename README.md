@@ -24,6 +24,7 @@ A filter on the path and the destination server can read the same bytes differen
 | Method | What it does | Windows | Linux | Android | macOS |
 | --- | --- | :---: | :---: | :---: | :---: |
 | TLS record fragmentation (`TLSRec`) | Splits the ClientHello into several valid TLS records | ✓ | ✓ | ✓ | ✓ |
+| TLS record version (`RecordVersion`) | Changes the version in the record headers of the ClientHello, which servers ignore and some filters match | ✓ | ✓ | ✓ | ✓ |
 | TCP write splitting (`Split`, `SplitDelay`) | Sends the ClientHello in separate writes, optionally with a pause | ✓ | ✓ | ✓ | ✓ |
 | Split wait (`SplitWait`) | Before each further piece, waits until the kernel reports the previous bytes as sent or acknowledged | sent, acked¹ | sent, acked | acked, sent⁴ | acked |
 | Disorder (`Disorder`) | The first TCP piece goes out with hop limit 1 and expires; TCP retransmits it after the later pieces | ✓¹ | ✓ | ✓⁴ | ✓² |
@@ -83,6 +84,10 @@ func connect(ctx context.Context, address, serverName string) (*tls.Conn, error)
 | `Pos{Offset: -2, FromSNI: true}` | `"-2+s"` | Two bytes before the server name |
 
 SNI-relative positions skip existing record headers. Positions without an SNI, outside the ClientHello, or on an existing record boundary are ignored. `TLSRec` positions choose record boundaries; `Split` positions choose write boundaries. A position that cannot cut any ClientHello, such as an absolute `-1` or a `TLSRec` position inside the first record header (`0` to `5`), passes `Validate` and does nothing. `Options.InertPositions()` lists such positions, so an application can warn about a strategy that would send the hello unchanged; `desync-socks` and `desync-probe` log them.
+
+### Record version
+
+`RecordVersion: desync.VersionTLS13Record` (`0x0304`) replaces the version in the headers of the records that carry the ClientHello; clients normally send `0x0301`. The field is outside the handshake transcript, and TLS 1.3 servers must ignore it, so the handshake itself does not change. An old server or a middlebox may refuse an unusual value, so test it before relying on it. It combines with every other method; a `Fake` decoy keeps its own version.
 
 ### Random cuts
 
@@ -170,11 +175,13 @@ opts := desync.Options{
 ```
 
 - `TTL` must expire after the filter and before the server. It depends on the route; 4 is an example, not a default. `AutoTTL` derives it per connection where that can be observed, `FakeTTLCandidates` covers the rest (see [automatic TTL](#automatic-ttl)).
+- Windows processes two fake transmissions at a time, so all connections of a process share two slots. A fake piece that the server has not accepted within `Timeout` closes its connection to free the slot; a connection that gets no slot within `Timeout` fails with `ErrFakeBusy`. See [transmit slots](docs/connection-io.md#windows-transmit-slots).
 - `Prefix` is measured after record fragmentation. Negative values count from the end; `-1` leaves the last byte for a normal write. ClientHello sizes differ between clients and connections: when the prefix lies outside a hello, the write fails with `ErrFakePrefix` before any byte is sent, never with the hello in the clear. `Validate` rejects a prefix that fits no ClientHello.
 - `Payload` replaces the bytes of the first transmission; by default an embedded TLS template is used, padded or truncated to the fake piece. `Offset` starts the decoy at a later byte (ByeDPI `--fake-offset`).
 - `Timeout` (default 3 s) bounds the native waits. Write deadlines on the wrapper bound normal writes; `Close` interrupts both.
+- `Hold` (Linux and Android, default 20 ms) keeps the fake bytes and the low hop limit in place for a minimum time after the kernel reports the piece as sent. The report only means that the segment left TCP; it can still wait in a local egress queue (qdisc, driver, Wi-Fi), which reads the page when it sends it. The hold is not proof of transmission: a queue longer than `Hold` still puts the original ClientHello on the wire, at the low hop limit. The rest of the ClientHello waits for it, so every faked connection takes that much longer. Raise it on a slow or busy uplink, but keep it below the 200 ms minimum retransmission timeout. Windows ignores it.
 
-Windows sends the prefix with `TransmitFile` from a delete-on-close temporary file, then puts the original bytes in the file cache for the retransmission and restores the socket's hop limits; native resources are kept until the operation completes or is cancelled. Linux and Android `vmsplice` a shared page holding the fake bytes into a pipe and `splice` it to the socket, so the send queue references the page instead of a copy; once `SIOCOUTQNSD` (on Android `TCP_INFO`) reports the prefix transmitted, the page is overwritten with the original bytes, then the hop limit is restored. This needs a route whose device supports scatter-gather (loopback, Ethernet, Wi-Fi, tun and WireGuard do); otherwise the kernel copies the spliced bytes and the server receives the fake, which fails the handshake. An error after a transformed send is terminal for the connection. macOS reports it unsupported (`Capabilities.Unsupported["fake-tcp"]`).
+Windows sends the prefix with `TransmitFile` from a delete-on-close temporary file, then puts the original bytes in the file cache for the retransmission and restores the socket's hop limits; native resources are kept until the operation completes or is cancelled. Linux and Android `vmsplice` a shared page holding the fake bytes into a pipe and `splice` it to the socket, so the send queue references the page instead of a copy; once `SIOCOUTQNSD` (on Android `TCP_INFO`) reports the prefix sent and `Hold` has passed, the page is overwritten with the original bytes, then the hop limit is restored. This needs a route whose device supports scatter-gather (loopback, Ethernet, Wi-Fi, tun and WireGuard do); otherwise the kernel copies the spliced bytes and the server receives the fake, which fails the handshake. An error after a transformed send is terminal for the connection. macOS reports it unsupported (`Capabilities.Unsupported["fake-tcp"]`).
 
 Decoy ClientHello (ByeDPI `--fake-sni`, `--fake-tls-mod`):
 
@@ -333,6 +340,7 @@ A minimal SOCKS5 CONNECT proxy for trying methods on a real network:
 
 ```sh
 go run ./cmd/desync-socks -listen 127.0.0.1:10802 -tlsrec 3+s
+go run ./cmd/desync-socks -listen 127.0.0.1:10802 -record-version 0x0304
 go run ./cmd/desync-socks -listen 127.0.0.1:10802 -split 1+s -split-wait acked
 go run ./cmd/desync-socks -listen 127.0.0.1:10802 -split 1+s -disorder
 go run ./cmd/desync-socks -listen 127.0.0.1:10802 -split 3+s -oob -oob-byte a

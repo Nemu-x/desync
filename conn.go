@@ -18,6 +18,14 @@ type Options struct {
 	ClientHello *ClientHelloOptions
 	// Fake selects a platform-specific low-TTL first transmission.
 	Fake *FakeOptions
+	// RecordVersion replaces the version in the headers of the TLS records
+	// that carry the ClientHello, for example VersionTLS13Record: Go and the
+	// browsers send 0x0301 there, and some filters recognise a ClientHello by
+	// it. The handshake is unchanged, as TLS does not authenticate this field
+	// and TLS 1.3 servers must ignore it (RFC 8446, 5.1); an old server or a
+	// middlebox may still refuse an unusual value. 0 leaves the headers alone,
+	// other values are 0x0301 to 0x0304. A Fake decoy keeps its own version.
+	RecordVersion uint16
 	// TLSRec splits the ClientHello into separate TLS records at these
 	// positions (ByeDPI --tlsrec).
 	TLSRec []Pos
@@ -52,7 +60,7 @@ type Options struct {
 // Enabled reports whether the options change anything.
 func (o Options) Enabled() bool {
 	return o.Fake != nil || len(o.TLSRec) > 0 || len(o.Split) > 0 || o.Random.enabled() ||
-		o.Disorder || o.OOB != nil
+		o.Disorder || o.OOB != nil || o.RecordVersion != 0
 }
 
 // splits reports whether the hello can be sent in more than one TCP write.
@@ -289,7 +297,11 @@ func (c *Conn) Write(p []byte) (int, error) {
 // sendHello transforms only positions inside the logical ClientHello, while
 // retaining existing input record headers and any coalesced tail payload.
 func (c *Conn) sendHello(rec []byte, frame helloFrame) (int, error) {
-	out := rec
+	wire := rec
+	if v := c.opts.RecordVersion; v != 0 {
+		wire = setRecordVersion(rec, frame, v)
+	}
+	out := wire
 	var recCuts, splitCuts []int
 	if r := c.opts.Random; r.enabled() {
 		// Draw record ranges first, then write ranges, so a seed reproduces.
@@ -305,7 +317,7 @@ func (c *Conn) sendHello(rec []byte, frame helloFrame) (int, error) {
 		recCuts = frame.cuts(c.opts.TLSRec, true)
 	}
 	if len(recCuts) > 0 {
-		out = fragmentHello(rec, frame, recCuts)
+		out = fragmentHello(wire, frame, recCuts)
 	}
 	if !c.opts.Random.enabled() {
 		splitCuts = frame.cuts(c.opts.Split, false)

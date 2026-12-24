@@ -73,6 +73,10 @@ func (o Options) Key() string {
 			b.WriteString(",offset:")
 			b.WriteString(strconv.Itoa(f.Offset))
 		}
+		if f.Hold != 0 {
+			b.WriteString(",hold:")
+			b.WriteString(strconv.FormatInt(int64(f.Hold), 10))
+		}
 	}
 	b.WriteString(";random=")
 	if r := o.Random; r == nil {
@@ -98,6 +102,10 @@ func (o Options) Key() string {
 	}
 	if o.Disorder {
 		b.WriteString(";disorder=1")
+	}
+	if o.RecordVersion != 0 {
+		b.WriteString(";recver=")
+		b.WriteString(strconv.FormatUint(uint64(o.RecordVersion), 16))
 	}
 	if o.OOB != nil {
 		b.WriteString(";oob=")

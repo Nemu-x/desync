@@ -6,12 +6,16 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  # binaries.yml runs these checks on the tag before it publishes the release.
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # In a called run github.workflow is the caller's name: the prefix keeps this
+  # group apart from the caller's own.
+  group: checks-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
