@@ -25,6 +25,7 @@ type flight struct {
 	waiters             int
 	background, refresh bool
 	unstarted           atomic.Int32 // probes that did not get a slot
+	untested            atomic.Int32 // probes that ended with ErrUntested
 	result              Selection
 	err                 error
 }

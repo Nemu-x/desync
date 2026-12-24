@@ -6,11 +6,17 @@ import (
 	"fmt"
 	"sort"
 	"time"
+
+	"github.com/Nemu-x/desync"
 )
 
 func fmtError(s string) error { return fmt.Errorf("controller: %s", s) }
 
 var errInsufficientProof = errors.New("insufficient proof")
+
+func untested(err error) bool {
+	return errors.Is(err, ErrUntested) || errors.Is(err, desync.ErrFakeBusy)
+}
 
 type probeResult struct {
 	id       string
@@ -111,9 +117,18 @@ func (c *Controller) discover(t Target, f *flight) {
 				chosen = Selection{Strategy: r.id, Source: "probe", Level: r.proof.Level, ProbeDuration: r.duration, QueueDuration: r.queue}
 				break
 			}
+			if f.background && r.id == lkg && untested(r.err) {
+				// Nothing speaks against the strategy in use: keep it instead
+				// of replacing it with whatever is verified next.
+				finalErr = ErrUntested
+				break
+			}
 			continue
 		}
 		break
+	}
+	if errors.Is(finalErr, ErrNoStrategy) && f.untested.Load() > 0 {
+		finalErr = fmt.Errorf("%w: %w", ErrNoStrategy, ErrUntested)
 	}
 	c.mu.Lock()
 	if c.closed {
@@ -132,9 +147,10 @@ func (c *Controller) discover(t Target, f *flight) {
 		f.entry.selected = chosen
 		f.entry.negativeUntil = time.Time{}
 		f.entry.negativeReason = ""
-	} else if (errors.Is(finalErr, ErrNoStrategy) || errors.Is(finalErr, context.DeadlineExceeded) && f.unstarted.Load() == 0) && f.entry.generation == f.generation {
-		// A discovery that ran out of time with a probe still in the queue did
-		// not test the target, so it is not cached as a failure.
+	} else if (errors.Is(finalErr, ErrNoStrategy) || errors.Is(finalErr, context.DeadlineExceeded) && f.unstarted.Load() == 0) && f.untested.Load() == 0 && f.entry.generation == f.generation {
+		// A discovery that ran out of time with a probe still in the queue, or
+		// had a probe that could not test its strategy, did not test the
+		// target, so it is not cached as a failure.
 		// A failed refresh must not erase a still-valid last-known-good result.
 		f.entry.negativeUntil = now.Add(c.cfg.NegativeTTL)
 		f.entry.negativeReason = "no_verified_strategy"
@@ -171,7 +187,9 @@ func (c *Controller) probe(t Target, f *flight, id string, out chan<- probeResul
 			probeStart := time.Now()
 			r.proof, r.err = c.prober.Probe(ctx, t, id)
 			r.duration = time.Since(probeStart)
-			if ctx.Err() != nil {
+			if untested(r.err) {
+				f.untested.Add(1) // also when the wait used up the time
+			} else if ctx.Err() != nil {
 				r.err = ctx.Err()
 			}
 			cancel()
@@ -191,6 +209,9 @@ func (c *Controller) probe(t Target, f *flight, id string, out chan<- probeResul
 		if f.ctx.Err() != nil {
 			outcome = "canceled"
 			code = "canceled"
+		} else if untested(r.err) {
+			outcome = "untested"
+			code = "untested"
 		} else if errors.Is(r.err, context.DeadlineExceeded) {
 			code = "probe_timeout"
 		} else if errors.Is(r.err, errInsufficientProof) {

@@ -11,7 +11,13 @@ import (
 var (
 	ErrFakeUnsupported = errors.New("desync: TCP fake is not implemented on this platform")
 	ErrFakeRequiresTCP = errors.New("desync: TCP fake requires a connection exposing SyscallConn")
-	ErrFakeBusy        = errors.New("desync: too many pending TCP fake operations")
+	// ErrFakeBusy reports that the connection ended while its fake waited
+	// behind the fakes of other connections. No byte of the fake piece was
+	// sent, so it says nothing about the strategy or the server: do not count
+	// it against either. When the write deadline or Close ended the wait, the
+	// error matches os.ErrDeadlineExceeded or net.ErrClosed as well. See
+	// Conn.FakeQueued for callers that do not get to see this error.
+	ErrFakeBusy = errors.New("desync: too many pending TCP fake operations")
 	// ErrFakeFirstPiece reports that, for this ClientHello, the fake piece
 	// would be the first TCP piece, which Disorder or OOB already sends. It
 	// is returned before any byte is written.
@@ -221,6 +227,19 @@ const (
 	defaultFakeTimeout = 3 * time.Second
 	defaultFakeHold    = 20 * time.Millisecond
 )
+
+// FakeQueued reports whether the fake of this connection waits for its turn
+// behind the fakes of others, or did so until the connection ended. Every
+// failure is then one of the queue (ErrFakeBusy), also when the caller only
+// sees its own timeout: crypto/tls, for example, returns the context's error
+// and drops the one of the write.
+func (c *Conn) FakeQueued() bool { return c.fakeQueued.Load() }
+
+// queueError is err, which ended the wait for a fake slot, marked as
+// ErrFakeBusy.
+func queueError(err error) error {
+	return fmt.Errorf("%w: gave up waiting: %w", ErrFakeBusy, err)
+}
 
 // fakeTimeout is Fake.Timeout or its 3-second default.
 func (c *Conn) fakeTimeout() time.Duration { return c.opts.Fake.timeout() }

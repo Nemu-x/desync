@@ -169,8 +169,13 @@ func summarize(pr pairResult) summary {
 	var s summary
 	counts := map[string]int{}
 	var order []string
+	busy := false
 	for _, a := range pr.Attempts {
 		if a == nil {
+			continue
+		}
+		if a.Class == classBusy {
+			busy = true // no result: the fake never got its turn
 			continue
 		}
 		s.Run++
@@ -191,6 +196,9 @@ func summarize(pr pairResult) summary {
 	switch {
 	case s.Run == 0:
 		s.Outcome = outcomeNotRun
+		if busy {
+			s.Class = classBusy
+		}
 	case s.OK == s.Run:
 		s.Outcome = outcomeWorks
 	case s.OK > 0:

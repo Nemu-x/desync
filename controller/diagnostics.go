@@ -5,6 +5,7 @@ import "time"
 type CandidateStats struct {
 	Strategy                      string
 	Successes, Failures, Canceled uint64
+	Untested                      uint64 // see ErrUntested
 	LastVerified                  time.Time
 	LastDuration, EWMA            time.Duration
 	NegativeUntil                 time.Time
@@ -58,6 +59,8 @@ func (c *Controller) recordLocked(t Target, e *entry, id string, p Proof, outcom
 		s.NegativeUntil = now.Add(c.cfg.NegativeTTL)
 	case "canceled":
 		increment(&s.Canceled)
+	case "untested":
+		increment(&s.Untested)
 	}
 	a := Attempt{At: now, Target: t, Strategy: id, Outcome: outcome, Code: code, Level: p.Level, Duration: d, QueueDuration: queue}
 	if len(c.history) == c.cfg.HistoryLimit {

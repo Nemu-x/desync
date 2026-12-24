@@ -311,3 +311,5 @@ func TestLinuxFakeLargePrefix(t *testing.T) {
 		t.Fatalf("hop limit not restored: %d -> %d", before, after)
 	}
 }
+
+func fakeQueue() chan struct{} { return fakeSlots }
