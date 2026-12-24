@@ -91,7 +91,7 @@ discovery try cheap strategies first. UDP preset IDs (`u...`) select a
 | Positive cache TTL | 30 minutes | 7 days |
 | Negative result/candidate cooldown TTL | 30 seconds | 1 hour |
 | Stale TTL | disabled | 24 hours, explicit opt-in |
-| Probe timeout, including semaphore queue | 2 seconds | 1 minute |
+| Probe timeout, from the start of the callback (the slot queue is not counted) | 2 seconds | 1 minute |
 | Discovery timeout, including all attempts/queues | 10 seconds | 5 minutes |
 | Distinct attempts per discovery | 8 | 256 |
 | Global callback slots | 2 | 64 |

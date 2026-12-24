@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -23,6 +24,7 @@ type flight struct {
 	generation          uint64
 	waiters             int
 	background, refresh bool
+	unstarted           atomic.Int32 // probes that did not get a slot
 	result              Selection
 	err                 error
 }
