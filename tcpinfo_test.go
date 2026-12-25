@@ -7,7 +7,7 @@ import (
 )
 
 // linuxTCPInfoHead mirrors struct tcp_info of include/uapi/linux/tcp.h up to
-// tcpi_notsent_bytes. Go aligns uint64 to 4 bytes on 386 and arm and to 8
+// tcpi_bytes_retrans. Go aligns uint64 to 4 bytes on 386 and arm and to 8
 // elsewhere, like the C ABIs of those architectures (arm EABI aligns __u64
 // to 8, which gives the same offsets here because 104 is a multiple of 8).
 type linuxTCPInfoHead struct {
@@ -23,6 +23,11 @@ type linuxTCPInfoHead struct {
 	pacingRate, maxPacingRate, bytesAcked, bytesReceived uint64
 	segsOut, segsIn                                      uint32
 	notsentBytes                                         uint32
+
+	minRtt, dataSegsIn, dataSegsOut                  uint32
+	deliveryRate, busyTime, rwndLimited, sndbufLimit uint64
+	delivered, deliveredCE                           uint32
+	bytesSent, bytesRetrans                          uint64
 }
 
 func TestTCPInfoNotsentLayout(t *testing.T) {
@@ -35,6 +40,9 @@ func TestTCPInfoNotsentLayout(t *testing.T) {
 	}
 	if got := unsafe.Offsetof(h.notsentBytes); got != tcpInfoNotsentOffset {
 		t.Fatalf("tcpi_notsent_bytes at %d, want %d", got, tcpInfoNotsentOffset)
+	}
+	if got := unsafe.Offsetof(h.bytesRetrans); got != tcpInfoBytesRetransOffset {
+		t.Fatalf("tcpi_bytes_retrans at %d, want %d", got, tcpInfoBytesRetransOffset)
 	}
 	if tcpInfoNotsentEnd != 148 {
 		t.Fatalf("end %d", tcpInfoNotsentEnd)

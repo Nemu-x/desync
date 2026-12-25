@@ -141,6 +141,45 @@ func TestLinuxLowHopFakePathGrows(t *testing.T) {
 	})
 }
 
+// Behind a lost first piece the server can only acknowledge selectively. Once
+// the round trip outlasts the kernel's own handling of that acknowledgement,
+// the wrapper sees the state in between, where Linux has merged the expired
+// fake into the retransmitted first piece. On plain loopback that state never
+// shows: CI runs this test on a delayed one as well.
+func TestLinuxLowHopDisorderVerdict(t *testing.T) {
+	garbage := bytes.Repeat([]byte{'X'}, 600)
+	for name, opts := range map[string]Options{
+		"split-1": {Split: []Pos{{Offset: 1}}, Disorder: true, Fake: &FakeOptions{TTL: 3, Prefix: -1, Payload: garbage}},
+		"sni":     {Split: []Pos{{Offset: 1, FromSNI: true}}, Disorder: true, Fake: &FakeOptions{TTL: 3, Payload: garbage}},
+		"no-hold": {Split: []Pos{{Offset: 1}}, Disorder: true, Fake: &FakeOptions{TTL: 3, Payload: garbage, Hold: time.Microsecond}},
+	} {
+		opts := opts
+		for _, network := range []string{"tcp4", "tcp6"} {
+			network := network
+			t.Run("expired/"+name+"/"+network, func(t *testing.T) {
+				forgetFakePaths(t)
+				for i := 0; i < 5; i++ {
+					if fakePathKnown(t, linuxFakeStream(t, network, opts, true), 3) {
+						t.Fatalf("connection %d: an expired fake was taken for one that arrived", i)
+					}
+				}
+			})
+			t.Run("arrived/"+name+"/"+network, func(t *testing.T) {
+				for i := 0; i < 5; i++ {
+					forgetFakePaths(t)
+					client, server := loopbackPair(t, network)
+					go func() { _, _ = io.Copy(io.Discard, server) }()
+					w := WrapConn(client, opts)
+					_ = w.SetDeadline(time.Now().Add(5 * time.Second))
+					if _, err := w.Write(captureHello(t, "example.test")); !errors.Is(err, ErrFakeReachedServer) {
+						t.Fatalf("connection %d: %v, want ErrFakeReachedServer", i, err)
+					}
+				}
+			})
+		}
+	}
+}
+
 // The wait for the verdict ends with the deadline and Close, and never turns
 // a hello that was sent into an error.
 func TestLinuxFakeVerdictWaitBounded(t *testing.T) {
@@ -238,12 +277,20 @@ func TestFakeWatchJudge(t *testing.T) {
 		{"tail sacked, retransmitted", false, false, tcpProgress{acked: 100, unacked: 2, sacked: 1, retrans: 8}, fakeExpired},
 		// Disorder: the piece before the fake is lost.
 		{"disorder: fake sacked", true, true, tcpProgress{acked: 50, unacked: 2, sacked: 1}, fakeReached},
-		{"disorder: fake and tail sacked", true, false, tcpProgress{acked: 50, unacked: 3, sacked: 2, retrans: 8}, fakeReached},
+		{"disorder: fake and tail sacked", true, false, tcpProgress{acked: 50, unacked: 3, sacked: 2, retrans: 8, resentBytes: 1050, hasResentBytes: true}, fakeReached},
+		{"disorder: fake and tail sacked, first not yet retransmitted", true, false, tcpProgress{acked: 50, unacked: 3, sacked: 2, retrans: 7}, fakeReached},
+		{"disorder: fake retransmitted within the first segment", true, false, tcpProgress{acked: 50, unacked: 2, sacked: 1, retrans: 8, resentBytes: 1051, hasResentBytes: true}, fakeUnknown},
+		{"disorder: kernel without tcpi_bytes_retrans", true, false, tcpProgress{acked: 50, unacked: 2, sacked: 1, retrans: 8}, fakeUnknown},
 		{"disorder: only the tail sacked", true, false, tcpProgress{acked: 50, unacked: 3, sacked: 1, retrans: 8}, fakeUnknown},
 		{"disorder: both retransmitted, first lost again", true, false, tcpProgress{acked: 50, unacked: 3, sacked: 2, retrans: 9}, fakeUnknown},
 		{"disorder: all acked", true, false, tcpProgress{acked: 300, retrans: 9}, fakeUnknown},
+		{"split: first piece acked, fake retransmitted", true, false, tcpProgress{acked: 100, unacked: 2, sacked: 1, retrans: 8, resentBytes: 1200, hasResentBytes: true}, fakeExpired},
+		{"split: only the first piece retransmitted", true, false, tcpProgress{acked: 300, retrans: 8, resentBytes: 1050, hasResentBytes: true}, fakeUnknown},
 	} {
-		w := &fakeWatch{start: 100, queued: tc.queued, low: tc.low, retrans: 7}
+		w := &fakeWatch{start: 100, low: tc.low, retrans: 7, resentBytes: 1000}
+		if tc.queued {
+			w.ahead = 50
+		}
 		if got := w.judge(tc.p); got != tc.want {
 			t.Errorf("%s: verdict %d, want %d", tc.name, got, tc.want)
 		}
