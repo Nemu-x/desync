@@ -33,13 +33,15 @@ type tcpProgress struct {
 	unacked, sacked uint32 // segments
 	retrans         uint32 // tcpi_total_retrans
 	acked           uint64 // tcpi_bytes_acked
+	resentBytes     uint64 // tcpi_bytes_retrans
+	hasResentBytes  bool   // false before Linux 4.19
 	rtt, rttvar     time.Duration
 }
 
 // progress reads TCP_INFO; ok is false when the kernel's tcp_info ends before
 // tcpi_bytes_acked (Linux before 4.1) or cannot be read.
 func (o *linuxAck) progress() (p tcpProgress, ok bool) {
-	var buf [tcpInfoNotsentEnd]byte
+	var buf [tcpInfoBytesRetransEnd]byte
 	err := o.raw.Control(func(fd uintptr) {
 		n, err := o.q.getsockopt(fd, syscall.IPPROTO_TCP, syscall.TCP_INFO, buf[:])
 		if err == nil && n >= 0 && n <= len(buf) {
@@ -50,27 +52,28 @@ func (o *linuxAck) progress() (p tcpProgress, ok bool) {
 }
 
 // streamEnd returns the value tcpi_bytes_acked will have once everything
-// written so far is acknowledged. The two counters are read separately, so it
-// repeats until no acknowledgement arrived in between.
-func (o *linuxAck) streamEnd() (end uint64, queued, ok bool) {
+// written so far is acknowledged, and how many bytes of that are not
+// acknowledged yet. The two counters are read separately, so it repeats until
+// no acknowledgement arrived in between.
+func (o *linuxAck) streamEnd() (end, unacked uint64, ok bool) {
 	for i := 0; i < 8; i++ {
 		before, ok := o.progress()
 		if !ok {
-			return 0, false, false
+			return 0, 0, false
 		}
 		s, err := o.read(true, false)
 		if err != nil || s.Unacked < 0 {
-			return 0, false, false
+			return 0, 0, false
 		}
 		after, ok := o.progress()
 		if !ok {
-			return 0, false, false
+			return 0, 0, false
 		}
 		if before.acked == after.acked {
-			return after.acked + uint64(s.Unacked), s.Unacked > 0, true
+			return after.acked + uint64(s.Unacked), uint64(s.Unacked), true
 		}
 	}
-	return 0, false, false
+	return 0, 0, false
 }
 
 // fakeVerdict says what became of the low-hop transmission.
@@ -84,14 +87,15 @@ const (
 
 // fakeWatch follows one fake piece.
 type fakeWatch struct {
-	obs    *linuxAck
-	start  uint64 // tcpi_bytes_acked when all bytes before the piece are acknowledged
-	queued bool   // bytes before the piece were unacknowledged when it was sent
+	obs   *linuxAck
+	start uint64 // tcpi_bytes_acked when all bytes before the piece are acknowledged
+	ahead uint64 // bytes before the piece that were unacknowledged when it was sent
 	// retrans is tcpi_total_retrans when the original bytes were put back;
 	// until then (low set) even a retransmission carries the fake bytes at
 	// the low hop limit.
-	retrans uint32
-	low     bool
+	retrans     uint32
+	resentBytes uint64 // tcpi_bytes_retrans at that time
+	low         bool
 }
 
 // newFakeWatch must run before the piece is written. It returns nil on a
@@ -101,17 +105,17 @@ func newFakeWatch(obs ackObserver) *fakeWatch {
 	if !ok {
 		return nil
 	}
-	start, queued, ok := o.streamEnd()
+	start, ahead, ok := o.streamEnd()
 	if !ok {
 		return nil
 	}
-	return &fakeWatch{obs: o, start: start, queued: queued, low: true}
+	return &fakeWatch{obs: o, start: start, ahead: ahead, low: true}
 }
 
 // restored records that later retransmissions carry the original bytes.
 func (w *fakeWatch) restored() {
 	if p, ok := w.obs.progress(); ok {
-		w.retrans = p.retrans
+		w.retrans, w.resentBytes = p.retrans, p.resentBytes
 	}
 	w.low = false
 }
@@ -135,20 +139,25 @@ func (w *fakeWatch) judge(p tcpProgress) fakeVerdict {
 		if resent == 0 {
 			return fakeReached
 		}
-	case w.queued && p.acked < w.start:
+	case w.ahead > 0 && p.acked < w.start:
 		// An earlier piece is still missing at the server (Disorder), so
 		// the piece can only be acknowledged selectively. When everything
-		// but the first segment is, the piece is as well. It cannot have
-		// been retransmitted: that takes a second retransmission, after
-		// the one of the first segment.
-		if p.sacked > 0 && p.sacked+1 >= p.unacked && resent <= 1 {
+		// but the first segment is, the piece is as well, unless it was
+		// retransmitted. The number of retransmissions does not tell: the
+		// kernel merges the lost first segment with the lost piece behind
+		// it (tcp_retrans_collapse) and sends both as one. Then more bytes
+		// were sent again than there are before the piece.
+		if p.sacked == 0 || p.sacked+1 < p.unacked {
+			return fakeUnknown
+		}
+		if w.low || resent == 0 || resent == 1 && p.hasResentBytes && p.resentBytes-w.resentBytes <= w.ahead {
 			return fakeReached
 		}
 		return fakeUnknown
 	case w.low && p.sacked > 0:
 		return fakeReached // a later segment of the piece
 	}
-	if resent > 0 && !w.queued {
+	if resent > 0 && w.ahead == 0 {
 		return fakeExpired
 	}
 	return fakeUnknown
@@ -293,7 +302,7 @@ func parseTCPProgress(b []byte, order binary.ByteOrder) (tcpProgress, bool) {
 		return tcpProgress{}, false
 	}
 	micros := func(at int) time.Duration { return time.Duration(order.Uint32(b[at:])) * time.Microsecond }
-	return tcpProgress{
+	p := tcpProgress{
 		closed:  b[0] == tcpStateClose,
 		unacked: order.Uint32(b[tcpInfoUnackedOffset:]),
 		sacked:  order.Uint32(b[tcpInfoSackedOffset:]),
@@ -301,5 +310,9 @@ func parseTCPProgress(b []byte, order binary.ByteOrder) (tcpProgress, bool) {
 		acked:   order.Uint64(b[tcpInfoBytesAckedOffset:]),
 		rtt:     micros(tcpInfoRTTOffset),
 		rttvar:  micros(tcpInfoRTTVarOffset),
-	}, true
+	}
+	if len(b) >= tcpInfoBytesRetransEnd {
+		p.resentBytes, p.hasResentBytes = order.Uint64(b[tcpInfoBytesRetransOffset:]), true
+	}
+	return p, true
 }

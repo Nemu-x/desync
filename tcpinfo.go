@@ -42,6 +42,9 @@ const (
 	tcpInfoTotalRetransOffset = 100
 	tcpInfoBytesAckedOffset   = 120
 	tcpInfoBytesAckedEnd      = tcpInfoBytesAckedOffset + 8
+	// Linux 4.19 and later
+	tcpInfoBytesRetransOffset = 208
+	tcpInfoBytesRetransEnd    = tcpInfoBytesRetransOffset + 8
 
 	tcpStateClose = 7
 )
