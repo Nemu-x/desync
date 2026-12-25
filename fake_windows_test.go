@@ -508,3 +508,5 @@ func TestWindowsFakeSplitNativeStream(t *testing.T) {
 		t.Fatalf("pending resources: %d", len(fakeSlots))
 	}
 }
+
+func fakeQueue() chan struct{} { return fakeTransmitSlots }

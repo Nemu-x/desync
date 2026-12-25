@@ -84,7 +84,8 @@ type Conn struct {
 	deadlineChanged chan struct{}
 	watch           *helloWatch // guarded by deadlineMu
 
-	usedTTL atomic.Int32 // the fake's TTL, see FakeTTL
+	usedTTL    atomic.Int32 // the fake's TTL, see FakeTTL
+	fakeQueued atomic.Bool  // see FakeQueued
 
 	obs ackObserver // guarded by mu; the socket observer of sendHello, see observer
 }

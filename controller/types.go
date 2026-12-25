@@ -91,6 +91,12 @@ var (
 	ErrCapacity          = errors.New("controller capacity reached")
 	ErrInvalidated       = errors.New("selection invalidated")
 	ErrBusy              = errors.New("cannot restore during discovery")
+	// ErrUntested is returned, or wrapped, by a Prober that could not test the
+	// strategy because of a local shortage, such as a full queue. The attempt
+	// counts neither against the strategy nor against the target.
+	// desync.ErrFakeBusy means the same and needs no wrapping. Select returns
+	// it together with ErrNoStrategy when a candidate was left untested.
+	ErrUntested = errors.New("strategy not tested")
 )
 
 func normalize(t Target) (Target, error) {

@@ -57,7 +57,17 @@ func (c *Conn) acquireFakeSlot() error {
 	for {
 		deadline, changed, err := c.writeState()
 		if err != nil {
+			if c.fakeQueued.Load() {
+				return queueError(err)
+			}
 			return err
+		}
+		select {
+		case fakeSlots <- struct{}{}:
+			c.fakeQueued.Store(false)
+			return nil
+		default:
+			c.fakeQueued.Store(true)
 		}
 		var expired <-chan time.Time
 		var timer *time.Timer
@@ -79,6 +89,7 @@ func (c *Conn) acquireFakeSlot() error {
 			timer.Stop()
 		}
 		if acquired {
+			c.fakeQueued.Store(false)
 			return nil
 		}
 		if busy {

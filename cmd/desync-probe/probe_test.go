@@ -133,6 +133,7 @@ func TestClassify(t *testing.T) {
 		classTLSAlert:    errors.New("remote error: tls: handshake failure"),
 		classLocal:       fmt.Errorf("x: %w", desync.ErrFakeUnsupported),
 		classFakeReached: fmt.Errorf("x: %w", desync.ErrFakeReachedServer),
+		classBusy:        fmt.Errorf("x: %w: %w", desync.ErrFakeBusy, os.ErrDeadlineExceeded),
 		classCanceled:    context.Canceled,
 		classOther:       errors.New("something else"),
 	}

@@ -33,6 +33,7 @@ const (
 	classTLSAlert    = "tls-alert"
 	classLocal       = "local"        // the library rejected or could not apply the strategy
 	classFakeReached = "fake-reached" // the fake TTL reaches the server; the next fakes on the path adapt
+	classBusy        = "busy"         // too many fakes at once; the strategy was not tested
 	classCanceled    = "canceled"
 	classOther       = "other"
 )
@@ -180,12 +181,16 @@ func (p *prober) attempt(ctx context.Context, host string, ip net.IP, port int, 
 		NextProtos: []string{"h2", "http/1.1"},
 		MinVersion: tls.VersionTLS12,
 	}
-	conn := tls.Client(desync.WrapConn(raw, opts), cfg)
+	wrapped := desync.WrapConn(raw, opts)
+	conn := tls.Client(wrapped, cfg)
 	defer conn.Close()
 	start = time.Now()
 	err = conn.HandshakeContext(ctx)
 	r.TLS = time.Since(start)
 	if err != nil {
+		if c, ok := wrapped.(*desync.Conn); ok && c.FakeQueued() && !errors.Is(err, desync.ErrFakeBusy) {
+			err = fmt.Errorf("%w: %w", desync.ErrFakeBusy, err) // the time ran out in the queue
+		}
 		return fail(r, stageTLS, err)
 	}
 	state := conn.ConnectionState()
@@ -256,8 +261,11 @@ func classify(err error) string {
 	if errors.Is(err, desync.ErrFakeReachedServer) {
 		return classFakeReached
 	}
+	if errors.Is(err, desync.ErrFakeBusy) {
+		return classBusy
+	}
 	for _, local := range []error{
-		desync.ErrFakeUnsupported, desync.ErrFakeRequiresTCP, desync.ErrFakeBusy,
+		desync.ErrFakeUnsupported, desync.ErrFakeRequiresTCP,
 		desync.ErrSplitWaitUnsupported, desync.ErrSplitWaitRequiresTCP, desync.ErrSplitWaitTimeout,
 		desync.ErrDisorderUnsupported, desync.ErrOOBUnsupported, desync.ErrSocketMethodRequiresTCP,
 	} {

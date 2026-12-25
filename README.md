@@ -175,7 +175,7 @@ opts := desync.Options{
 ```
 
 - `TTL` must expire after the filter and before the server. It depends on the route; 4 is an example, not a default. `AutoTTL` derives it per connection where that can be observed, `FakeTTLCandidates` covers the rest (see [automatic TTL](#automatic-ttl)).
-- Windows processes two fake transmissions at a time, so all connections of a process share two slots. A fake piece that the server has not accepted within `Timeout` closes its connection to free the slot; a connection that gets no slot within `Timeout` fails with `ErrFakeBusy`. See [transmit slots](docs/connection-io.md#windows-transmit-slots).
+- Windows processes two fake transmissions at a time, so all connections of a process share two slots. A fake piece that the server has not accepted within `Timeout` closes its connection to free the slot; a connection that gets no slot within `Timeout` fails with `ErrFakeBusy`, which is no verdict on the strategy. See [transmit slots](docs/connection-io.md#windows-transmit-slots).
 - `Prefix` is measured after record fragmentation. Negative values count from the end; `-1` leaves the last byte for a normal write. ClientHello sizes differ between clients and connections: when the prefix lies outside a hello, the write fails with `ErrFakePrefix` before any byte is sent, never with the hello in the clear. `Validate` rejects a prefix that fits no ClientHello.
 - `Payload` replaces the bytes of the first transmission; by default an embedded TLS template is used, padded or truncated to the fake piece. `Offset` starts the decoy at a later byte (ByeDPI `--fake-offset`).
 - `Timeout` (default 3 s) bounds the native waits. Write deadlines on the wrapper bound normal writes; `Close` interrupts both.

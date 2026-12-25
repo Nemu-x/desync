@@ -147,7 +147,14 @@ its context cannot be killed in Go: the caller's wait still ends, but that callb
 retains its global slot until it actually returns. Releasing the slot on timeout
 would allow unbounded stuck callbacks and is deliberately avoided. A discovery
 deadline is negative-cached even when its callback has not returned, but not when
-a probe was still waiting for a slot: that says nothing about the target. A late proof
+a probe was still waiting for a slot: that says nothing about the target. The
+same holds for an attempt that could not test its strategy because of a local
+shortage: a prober reports it with an error matching `ErrUntested`, or with
+`desync.ErrFakeBusy` as it is (many fakes at once, see
+[transmit slots](connection-io.md#windows-transmit-slots)). Such an attempt has
+the outcome `untested`, starts no cooldown and leaves the ranking alone; a
+background check that ends so keeps the selection. A prober whose own timeout may
+end while the fake waits asks `Conn.FakeQueued`. A late proof
 after its deadline/close/invalidation never becomes a cached success.
 
 There are no retry sleeps or ACK-detection heuristics. Timeouts use monotonic Go

@@ -241,3 +241,21 @@ func TestWriteReportFallback(t *testing.T) {
 		t.Fatalf("explicit path must not fall back: %v", err)
 	}
 }
+
+// A fake that never got its turn is no result for the strategy.
+func TestSummarizeLeavesBusyOut(t *testing.T) {
+	good, busy, bad := &attemptResult{Stage: stageDone}, &attemptResult{Stage: stageTLS, Class: classBusy}, &attemptResult{Stage: stageTLS, Class: classReset}
+	for _, c := range []struct {
+		attempts []*attemptResult
+		want     summary
+	}{
+		{[]*attemptResult{busy, good, busy}, summary{Outcome: outcomeWorks, OK: 1, Run: 1}},
+		{[]*attemptResult{busy, busy}, summary{Outcome: outcomeNotRun, Class: classBusy}},
+		{[]*attemptResult{busy, bad}, summary{Outcome: outcomeFails, Run: 1, Class: classReset}},
+		{[]*attemptResult{nil}, summary{Outcome: outcomeNotRun}},
+	} {
+		if got := summarize(pairResult{Attempts: c.attempts}); got != c.want {
+			t.Errorf("%+v, want %+v", got, c.want)
+		}
+	}
+}

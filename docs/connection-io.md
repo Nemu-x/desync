@@ -175,9 +175,20 @@ Windows client editions process two `TransmitFile` requests at a time. A third r
 A slot cannot be released while its request is pending: the kernel would still count the request, and it still reads the file and the `OVERLAPPED`. What bounds other connections' waits is the length of time one request may stay pending:
 
 - A request that did not complete within `Fake.Timeout` (default 3 s, counted from the moment the connection got its slot) is cancelled by closing its connection. This includes the time spent writing the pieces after the fake, which has no other bound when the peer's window is full and no write deadline is set. `Write` returns an error matching `os.ErrDeadlineExceeded`. The slot is freed once the kernel reports the cancellation.
-- Waiting connections are served in order. Each waits at most its own `Fake.Timeout` for a slot and then has a full `Fake.Timeout` for its request; before, the wait used up the request's time. When no slot becomes free, `Write` fails with an error matching `ErrFakeBusy` and `os.ErrDeadlineExceeded`. The write deadline and `Close` end the wait as well.
+- Waiting connections are served in order. Each waits at most its own `Fake.Timeout` for a slot and then has a full `Fake.Timeout` for its request; before, the wait used up the request's time. When no slot becomes free, `Write` fails with an error matching `ErrFakeBusy` and `os.ErrDeadlineExceeded`. The write deadline and `Close` end the wait as well; the error then matches `ErrFakeBusy` and `os.ErrDeadlineExceeded` or `net.ErrClosed`.
+- `ErrFakeBusy` says nothing about the strategy: no byte of the fake piece was sent. The controller and `desync-probe` leave such attempts out. A caller whose own timeout ends first may not see the error (`crypto/tls` returns the context's error instead); `Conn.FakeQueued` tells it.
 
 The limit itself remains. On loopback a request completed together with the acknowledgement of its bytes; if that holds on a real path, each fake occupies a slot for at least a round trip, more because the expired low-TTL packet has to be retransmitted. So connections opened at once are still serialized in pairs, and with more stuck connections in line than slots a waiting one can still run out of time. A shorter `Fake.Timeout` frees slots sooner, at the price of giving up on slow paths. Requests of other programs count towards the system's limit too, and the wrapper cannot see them.
+
+Measured on Windows 11 Pro over loopback, with a peer that takes the bytes 300 ms after the slot was assigned:
+
+| Connections at once | Sent | `ErrFakeBusy` after 3 s |
+| --- | --- | --- |
+| 10 | 10, the last after 1.5 s | 0 |
+| 20 | 20, the last after 3.0 s | 0 |
+| 40 | 20 | 20 |
+
+A fake holds its slot until TCP has retransmitted the piece and the server acknowledged it. On one real network that took 21 to 104 ms (median per server, five servers, `fake-ttl3`), so two slots send some 60 to 280 fakes in 3 s there and fewer on slower paths. A burst can overflow the queue without any stuck connection. With one stuck connection arriving every 150 ms, 20 of 20 healthy ones failed with `ErrFakeBusy`. More slots are no remedy: with two requests pending in the kernel, a further one was accepted, but sent only after the file held the original bytes again. The server got the plain ClientHello and no decoy in 10 of 10 attempts, while with one request pending the decoy went out in 5 of 5.
 
 ## Windows native fake socket options
 
