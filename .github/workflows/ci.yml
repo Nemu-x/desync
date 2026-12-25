@@ -100,7 +100,7 @@ jobs:
             sudo env DESYNC_REQUIRE_LOWHOP=1 unshare -n bash -euc '
               ip link set lo up
               tc qdisc add dev lo root netem delay "$1"
-              "$2" -test.count=1 -test.timeout=2m -test.run "^TestLinuxLowHopDisorderVerdict" -test.v' _ "$delay" "$RUNNER_TEMP/desync.test"
+              "$2" -test.count=1 -test.timeout=2m -test.run "^TestLinuxLowHop(DisorderVerdict|FakePathGrows)" -test.v' _ "$delay" "$RUNNER_TEMP/desync.test"
           done
       - name: Coverage summary
         if: always() && hashFiles('coverage.out') != ''

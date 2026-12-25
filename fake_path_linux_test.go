@@ -284,6 +284,8 @@ func TestFakeWatchJudge(t *testing.T) {
 		{"disorder: only the tail sacked", true, false, tcpProgress{acked: 50, unacked: 3, sacked: 1, retrans: 8}, fakeUnknown},
 		{"disorder: both retransmitted, first lost again", true, false, tcpProgress{acked: 50, unacked: 3, sacked: 2, retrans: 9}, fakeUnknown},
 		{"disorder: all acked", true, false, tcpProgress{acked: 300, retrans: 9}, fakeUnknown},
+		{"split: first piece acked, fake retransmitted", true, false, tcpProgress{acked: 100, unacked: 2, sacked: 1, retrans: 8, resentBytes: 1200, hasResentBytes: true}, fakeExpired},
+		{"split: only the first piece retransmitted", true, false, tcpProgress{acked: 300, retrans: 8, resentBytes: 1050, hasResentBytes: true}, fakeUnknown},
 	} {
 		w := &fakeWatch{start: 100, low: tc.low, retrans: 7, resentBytes: 1000}
 		if tc.queued {

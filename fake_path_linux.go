@@ -157,7 +157,9 @@ func (w *fakeWatch) judge(p tcpProgress) fakeVerdict {
 	case w.low && p.sacked > 0:
 		return fakeReached // a later segment of the piece
 	}
-	if resent > 0 && w.ahead == 0 {
+	// The bytes before the piece may have been the ones sent again, unless
+	// more was than they are.
+	if resent > 0 && (w.ahead == 0 || p.hasResentBytes && p.resentBytes-w.resentBytes > w.ahead) {
 		return fakeExpired
 	}
 	return fakeUnknown
