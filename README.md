@@ -289,7 +289,7 @@ m, ok := presets.ByID("s30879a4293") // a saved choice; m.TCP or m.UDP is set
 
 - **IDs.** `ID()` is `s` plus the first 10 hex digits of the SHA-256 of `Options.Key()` for TCP (`OptionsID`, the ID `desync-probe` reports) and `u` plus 10 for `UDPOptions.Key()` (`UDPOptionsID`). An ID changes exactly when the transformation changes, so an ID saved by an older version may not be found; fall back instead of guessing. Persist IDs, never options: the `presets.ID` type marshals as a JSON string, rejects malformed values, accepts unknown well-formed ones and resolves with `Lookup`.
 - **Platforms.** `Available` keeps the presets whose features `Capabilities` provides and that `Validate` accepts on the running system; the others come back with the reason from `Capabilities.Unsupported`. `Filter` / `FilterUDP` look only at the capabilities, for example to show what another OS supports. `TCP()` and `UDP()` return the whole catalog in a stable order, the baseline `none` first.
-- **Order.** `Ranked` sorts by `Rank`, catalog order within a rank. It is a suggestion for which strategy to try first, not a measured success rate: record splits (one ordinary write, no extra packets), then write splits (one extra segment), split waits (up to a round trip), disorder and the out-of-band byte (a retransmission, and a server that must discard urgent data), single fakes (a TTL that has to expire between the filter and the server, and that breaks the handshake when the fake reaches the server) and last fakes combined with other methods. UDP bursts with fewer extra datagrams rank first.
+- **Order.** `Ranked` sorts by `Rank`, catalog order within a rank. It is a suggestion for which strategy to try first, not a measured success rate: record splits (one ordinary write, no extra packets), then write splits (one extra segment), split waits (up to a round trip), disorder and the out-of-band byte (a retransmission, and a server that must discard urgent data), single fakes (a TTL that has to expire between the filter and the server, and that breaks the handshake when the fake reaches the server) then fakes combined with other methods, and last the presets added after v0.3.0. UDP bursts with fewer extra datagrams rank first.
 - **Controller.** Use `presets.IDs(...)` as `controller.Config.Candidates` and `CatalogVersion` in its `PolicyVersion`; see [controller](docs/controller.md#probe-contract-and-cache-identity).
 - **UDP.** `udp-zero-*` send 64 zero bytes before each of the first datagrams to a peer; `udp-quic-*` send QUIC Initial decoys only before QUIC client Initials and leave other UDP traffic alone.
 
@@ -318,6 +318,10 @@ TCP presets (`-list-presets` shows the ones your system supports):
 | `fake-ttl5-sni` | `s6aafd402a0` | 50 | fake-tcp |
 | `split-1s-fake-ttl5` | `s6fae1e8a40` | 50 | fake-tcp |
 | `disorder-1-fake-ttl5` | `s63fc503aca` | 60 | disorder, fake-tcp |
+| `tlsrec-dense` | `s9b0f45579d` | 70 | |
+| `tlsrec-dense-disorder-1` | `s6519de7964` | 70 | disorder |
+
+The two `tlsrec-dense` presets cut a TLS record every 6 bytes through the server name, where the other record splits leave its end (`googlevideo.com`) whole. They come last so that the order of the older presets stays as it was; an application that knows its service can try them first. They do not suit every server: in a test on one network a small ClientHello with `tlsrec-dense` got no answer from `www.microsoft.com` (0 of 10), and Cloudflare gave none to any strategy with `disorder`, `disorder-1` included.
 
 UDP presets (all need fake-udp: Windows, Linux, macOS):
 

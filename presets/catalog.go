@@ -21,6 +21,11 @@ const (
 	rankDisorder = 40
 	rankFake     = 50
 	rankCombo    = 60
+	// rankDense comes after everything else, although a record split alone is
+	// cheap: presets added later must not move the ones applications already
+	// try in this order, or push them out of a limited number of attempts.
+	// An application that knows its service can try them first.
+	rankDense = 70
 )
 
 // Ranks of the UDP catalog: fewer extra datagrams first.
@@ -45,6 +50,16 @@ func posList(ss ...string) []desync.Pos {
 	out := make([]desync.Pos, len(ss))
 	for i, s := range ss {
 		out[i] = pos(s)
+	}
+	return out
+}
+
+// densePos cuts every 6 bytes from the start of the server name on, so no 7
+// bytes in a row of its first 66 stay in one record.
+func densePos() []desync.Pos {
+	var out []desync.Pos
+	for at := 6; at <= 60; at += 6 {
+		out = append(out, desync.Pos{Offset: at, FromSNI: true})
 	}
 	return out
 }
@@ -114,6 +129,14 @@ func TCP() []Preset {
 		{Name: "disorder-1-fake-ttl5", Description: "split after byte 1 with hop limit 1 on the first piece, the rest sent first as a low-TTL fake, TTL 5",
 			Options: desync.Options{Split: posList("1"), Disorder: true, Fake: &desync.FakeOptions{TTL: 5, Prefix: -1}},
 			Needs:   []Feature{FeatureDisorder, FeatureFakeTCP}, Rank: rankCombo},
+		// The record cuts above are near the start of the server name and
+		// leave its end, such as "googlevideo.com", whole in one record.
+		// These go through the first 60 bytes of the name; a cut after the
+		// name is harmless.
+		{Name: "tlsrec-dense", Description: "TLS records split every 6 bytes through the server name (6+s to 60+s)",
+			Options: desync.Options{TLSRec: densePos()}, Rank: rankDense},
+		{Name: "tlsrec-dense-disorder-1", Description: "TLS records split every 6 bytes through the server name, first byte sent with hop limit 1",
+			Options: desync.Options{TLSRec: densePos(), Split: posList("1"), Disorder: true}, Needs: []Feature{FeatureDisorder}, Rank: rankDense},
 	}
 }
 

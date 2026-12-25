@@ -40,6 +40,41 @@ var goldenTCP = []struct{ name, id string }{
 	{"fake-ttl5-sni", "s6aafd402a0"},
 	{"split-1s-fake-ttl5", "s6fae1e8a40"},
 	{"disorder-1-fake-ttl5", "s63fc503aca"},
+	// SlothClash had these two before the catalog did; the IDs are the same.
+	{"tlsrec-dense", "s9b0f45579d"},
+	{"tlsrec-dense-disorder-1", "s6519de7964"},
+}
+
+// rankedV030 is the order of v0.3.0. Applications try presets in this order,
+// some only the first few: new ones go after it.
+var rankedV030 = []string{
+	"none", "tlsrec-1s", "tlsrec-3s", "tlsrec-before-sni", "tlsrec-multi", "random-tlsrec",
+	"split-1", "split-1s", "tlsrec-1s-split-1", "random-split",
+	"split-1s-wait-sent", "split-1s-wait-acked",
+	"disorder-1", "disorder-1s", "oob-1", "oob-1s", "disoob-1s",
+	"fake-ttl3", "fake-ttl5", "fake-ttl8", "fake-ttl5-sni", "split-1s-fake-ttl5",
+	"disorder-1-fake-ttl5",
+}
+
+func TestNewPresetsKeepTheOrder(t *testing.T) {
+	if got := names(Ranked(TCP())); !reflect.DeepEqual(got[:len(rankedV030)], rankedV030) {
+		t.Errorf("order changed: %v", got)
+	}
+}
+
+// Wherever 7 bytes of a server name of up to 66 bytes are, one of the cuts is
+// inside them.
+func TestDenseCutsThroughTheName(t *testing.T) {
+	cuts := densePos()
+	for at := 0; at+7 <= 66; at++ {
+		inside := false
+		for _, c := range cuts {
+			inside = inside || c.FromSNI && c.Offset > at && c.Offset < at+7
+		}
+		if !inside {
+			t.Errorf("name bytes %d to %d stay in one record", at, at+7)
+		}
+	}
 }
 
 var goldenUDP = []struct{ name, id string }{
@@ -241,7 +276,7 @@ func TestFilterPerOS(t *testing.T) {
 			reasons:      map[string]string{"fake-ttl5": "fake-tcp: no splice", "disorder-1-fake-ttl5": "fake-tcp: no splice"},
 			reasonSubstr: map[string][]string{"split-1s-wait-sent": {"sent", "darwin"}}},
 		{os: "plan9",
-			tcp: []string{"none", "tlsrec-1s", "tlsrec-3s", "tlsrec-before-sni", "tlsrec-multi", "split-1", "split-1s", "tlsrec-1s-split-1", "random-tlsrec", "random-split"},
+			tcp: []string{"none", "tlsrec-1s", "tlsrec-3s", "tlsrec-before-sni", "tlsrec-multi", "split-1", "split-1s", "tlsrec-1s-split-1", "random-tlsrec", "random-split", "tlsrec-dense"},
 			udp: []string{},
 			reasons: map[string]string{"disorder-1": "disorder: not implemented on plan9", "oob-1": "oob: not implemented on plan9",
 				"disoob-1s": "disorder: not implemented on plan9", "fake-ttl3": "fake-tcp: not implemented on plan9",
