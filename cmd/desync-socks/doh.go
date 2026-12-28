@@ -25,7 +25,7 @@ const (
 // 8484), for networks where the filter forges DNS answers. The name of the
 // server itself, if the URL has one, is looked up by the system: an address in
 // the URL needs no lookup. The connection to it gets the desync options too.
-func newDoHResolver(rawURL string, opts desync.Options) (*net.Resolver, error) {
+func newDoHResolver(rawURL string, opts desync.Options, bootstrap string) (*net.Resolver, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return nil, err
@@ -40,7 +40,19 @@ func newDoHResolver(rawURL string, opts desync.Options) (*net.Resolver, error) {
 		Transport: &http.Transport{
 			// No Proxy: the environment may well name this very proxy.
 			DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-				c, err := (&net.Dialer{}).DialContext(ctx, network, address)
+				target := address
+				if bootstrap != "" {
+					_, port, err := net.SplitHostPort(address)
+					if err != nil {
+						return nil, err
+					}
+					if h, p, err := net.SplitHostPort(bootstrap); err == nil {
+						target = net.JoinHostPort(h, p)
+					} else {
+						target = net.JoinHostPort(bootstrap, port)
+					}
+				}
+				c, err := (&net.Dialer{}).DialContext(ctx, network, target)
 				if err != nil {
 					return nil, err
 				}

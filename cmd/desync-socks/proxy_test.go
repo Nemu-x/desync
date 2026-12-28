@@ -303,7 +303,7 @@ func TestDoHFailureIsNoAnswer(t *testing.T) {
 		}
 	}
 	s, questions := dohServer(t, http.StatusOK, dnsMessageType)
-	r, err := newDoHResolver(s.URL, recordSplit)
+	r, err := newDoHResolver(s.URL, recordSplit, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -311,7 +311,7 @@ func TestDoHFailureIsNoAnswer(t *testing.T) {
 		t.Errorf("an untrusted certificate gave %v, %v", addrs, err)
 	}
 	for _, bad := range []string{"http://1.1.1.1/dns-query", "1.1.1.1", "https:///x"} {
-		if _, err := newDoHResolver(bad, desync.Options{}); err == nil {
+		if _, err := newDoHResolver(bad, desync.Options{}, ""); err == nil {
 			t.Errorf("newDoHResolver(%q) accepted", bad)
 		}
 	}
