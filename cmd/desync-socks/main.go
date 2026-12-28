@@ -41,6 +41,7 @@ func main() {
 	listen := flag.String("listen", "127.0.0.1:10802", "address to listen on, for SOCKS5 and HTTP proxy clients; one that other machines can reach needs a password")
 	auth := flag.String("auth", "", "user:password that clients must give; other users of this machine can see it here, the environment variable DESYNC_PROXY_AUTH hides it")
 	doh := flag.String("doh", "", "look names up at this DNS-over-HTTPS server, e.g. https://1.1.1.1/dns-query (default: the system resolver)")
+	bootstrap := flag.String("bootstrap", "", "dial this host[:port] instead of resolving the DoH server's name, e.g. 1.1.1.1 (default: resolve normally)")
 	tlsrec := flag.String("tlsrec", "", "split the ClientHello into TLS records at these positions, e.g. 1+s,3+s")
 	recordVersion := flag.String("record-version", "", "version in the TLS record headers of the ClientHello, 0x0301 to 0x0304 (default: as the client sent it)")
 	split := flag.String("split", "", "send the ClientHello in separate TCP writes at these positions")
@@ -116,7 +117,7 @@ func main() {
 		log.Fatalf("bad password setting: %v", err)
 	}
 	if *doh != "" {
-		if p.resolver, err = newDoHResolver(*doh, opts); err != nil {
+		if p.resolver, err = newDoHResolver(*doh, opts, *bootstrap); err != nil {
 			log.Fatalf("bad -doh: %v", err)
 		}
 	}
